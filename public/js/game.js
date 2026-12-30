@@ -5,12 +5,12 @@
 // plays effects.
 // ------------------------------------------------------------------
 
-import { FxLayer } from './fx.js?v=27';
-import { Hud } from './ui.js?v=27';
-import SFX from './sfx.js?v=27';
+import { FxLayer } from './fx.js?v=28';
+import { Hud } from './ui.js?v=28';
+import SFX from './sfx.js?v=28';
 import {
   makeRing, makeGlow, makeCrown, buildAvatarDisc, makeCircle,
-} from './textures.js?v=27';
+} from './textures.js?v=28';
 
 const W = 1080;
 const H = 1920;
@@ -923,7 +923,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const s = String(m || '');
     if (/NIJE LIVE|UserOffline|not.*live|FetchIsLive|waiting/i.test(s)) return 'Kanal još NIJE LIVE — server automatski proverava svakih 15s i uključuje igru čim kreneš.';
     if (/SignError|euler|403|quota/i.test(s)) return 'TikTok potpisivanje blokirano. Besplatan ključ na eulerstream.com → .env → API_KEY= → restart.';
-    if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|ECONNRESET|Room ID|fetchRoomId/i.test(s)) return 'Server ne može da priđe TikTok servisima (firewall/VPN/internet).';
+    if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|ECONNRESET|Room ID|fetchRoomId/i.test(s)) return 'Server ne može da priđe TikTok-u (Arena preview sandbox blokira TikTok). Pokreni na Render.com ili svom PC-ju → vidi docs/TIKTOK-SETUP.md.';
     if (/EnterRoom/i.test(s)) return 'Ne mogu da uđem u sobu. Proveri da je kanal zaista LIVE.';
     return s.slice(0, 160);
   };

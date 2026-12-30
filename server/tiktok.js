@@ -68,7 +68,7 @@ export class TikTokManager extends EventEmitter {
       return 'TikTok potpisivanje blokirano. Napravi BESPPLATAN API ključ na eulerstream.com i stavi ga u .env (API_KEY=...) pa restartuj.';
     }
     if (/ENOTFOUND|EAI_AGAIN|TLS|network|socket|ETIMEDOUT|ECONNREFUSED|fetchRoomId/i.test(m)) {
-      return 'Server ne može da priđe TikTok servisima. Proveri internet na mašini gde radi server (DIJAGNOSTIKA dugme pokazuje šta je blokirano).';
+      return 'Server ne može da priđe TikTok servisima (firewall/VPN/sandbox). Pokreni igru na Render.com ili svom PC-ju sa slobodnim internetom — vidi docs/TIKTOK-SETUP.md.';
     }
     if (/EnterRoomError|room id|Room ID/i.test(m)) {
       return 'Nije moguće ući u sobu strima. Proveri da je kanal zaista LIVE, pa pokušaj ponovo.';
@@ -130,7 +130,7 @@ export class TikTokManager extends EventEmitter {
       results,
       hint: results.every((r) => r.ok)
         ? 'Mreža je OK. Ako se konekcija i dalje ne uspeva, pogledaj poruku greške.'
-        : 'Neki servisi nisu dostupni sa ovog servera. Na VPS/hostingu proveri firewall; lokalno proveri internet/VPN/antdns.',
+        : 'Neki servisi nisu dostupni sa ovog servera. Ako radiš u Arena preview sandboxu, TikTok je tamo blokiran — pokreni server na Render.com / svom PC-ju / VPS-u (vidi docs/TIKTOK-SETUP.md).',
     };
   }
 
