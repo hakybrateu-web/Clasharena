@@ -3,9 +3,15 @@
 // power leaderboard, gift legend, match results overlay.
 // ------------------------------------------------------------------
 
-import { makePanel, makeCircle, makeRing } from './textures.js?v=28';
+import { makePanel, makeCircle, makeRing } from './textures.js?v=30';
 
 const FONT = 'Russo One, Arial, sans-serif';
+
+function displayTeamName(name) {
+  if (name === 'SAICIC') return 'SAIČIĆ';
+  if (name === 'VUCIC') return 'VUČIĆ';
+  return name || '';
+}
 
 function fmtK(n) {
   if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
@@ -23,15 +29,12 @@ export class Hud {
 
     this._textures(scene);
     this._buildTop(scene);
-    this._buildBottom(scene);
     this._buildAnnouncer(scene);
     this._buildResults(scene);
     this._buildOverlayText(scene);
 
     this.annQueue = [];
     this.annActive = null;
-    this.bannerQueue = [];
-    this.bannerActive = null;
   }
 
   _textures(scene) {
@@ -53,7 +56,7 @@ export class Hud {
 
     // Real commander portraits (circular crops of the supplied photos)
     // with glow, team ring and crown decorations outside the photo.
-    const py = 100;
+    const py = 112;
     const glowR = scene.add.image(100, py, 'glow_red').setDepth(this.d).setDisplaySize(210, 210).setAlpha(0.4);
     const glowB = scene.add.image(W - 100, py, 'glow_blue').setDepth(this.d).setDisplaySize(210, 210).setAlpha(0.4);
     scene.tweens.add({ targets: [glowR, glowB], alpha: { from: 0.28, to: 0.5 }, scale: { from: 0.96, to: 1.05 }, duration: 1100, yoyo: true, repeat: -1 });
@@ -62,11 +65,11 @@ export class Hud {
     const ringR = scene.add.image(100, py, 'hud_ring').setDepth(this.d + 2).setDisplaySize(164, 164).setTint(0xff3b4e);
     const ringB = scene.add.image(W - 100, py, 'hud_ring').setDepth(this.d + 2).setDisplaySize(164, 164).setTint(0x2f7bff);
     scene.tweens.add({ targets: [ringR, ringB], alpha: { from: 0.95, to: 0.55 }, duration: 900, yoyo: true, repeat: -1 });
-    scene.add.image(100, py - 92, 'crown').setDepth(this.d + 3).setDisplaySize(64, 44).setTint(0xffd23b);
-    scene.add.image(W - 100, py - 92, 'crown').setDepth(this.d + 3).setDisplaySize(64, 44).setTint(0xffd23b);
+    scene.add.image(100, py - 80, 'crown').setDepth(this.d + 3).setDisplaySize(56, 38).setTint(0xffd23b);
+    scene.add.image(W - 100, py - 80, 'crown').setDepth(this.d + 3).setDisplaySize(56, 38).setTint(0xffd23b);
 
-    this.redName = this._text(scene, 196, 26, this.cfg.teams.red.name, '#ff6577', 42, { x: 0 });
-    this.blueName = this._text(scene, W - 196, 26, this.cfg.teams.blue.name, '#65a0ff', 42, { x: 1 });
+    this.redName = this._text(scene, 196, 26, displayTeamName(this.cfg.teams.red.name), '#ff6577', 42, { x: 0 });
+    this.blueName = this._text(scene, W - 196, 26, displayTeamName(this.cfg.teams.blue.name), '#65a0ff', 42, { x: 1 });
     this.redSub = this._text(scene, 196, 66, 'RED TEAM', '#ff9aa5', 20, { x: 0 });
     this.blueSub = this._text(scene, W - 196, 66, 'BLUE TEAM', '#9cc2ff', 20, { x: 1 });
     this.redKos = this._text(scene, 196, 102, '0 KO', '#ffffff', 34, { x: 0 });
@@ -90,43 +93,8 @@ export class Hud {
     this.tugBlueLabel = this._text(scene, W / 2 + 250, barY, '0', '#a9c4ff', 18, { x: 0.5, y: 0.5 });
 
     // viewers + status line
-    this.statusLine = this._text(scene, W / 2, 252, 'SPAJANJE...', '#8fa3c8', 22, { x: 0.5 });
-    this.viewerLine = this._text(scene, W / 2, 280, '', '#c6d4f0', 20, { x: 0.5 });
-  }
-
-  _buildBottom(scene) {
-    const W = this.W;
-    const H = this.H;
-    const y = H - 355;
-
-    // POWER leaderboard (left)
-    this.lbPanel = scene.add.image(12, y, 'panel_dark').setOrigin(0, 0).setDisplaySize(420, 330).setDepth(this.d).setAlpha(0.9);
-    this.lbTitle = this._text(scene, 30, y + 12, '👑 TOP IGRAČI - ŠTETA', '#ffd23b', 26, { x: 0 });
-    this.lbRows = [];
-    for (let i = 0; i < 5; i++) {
-      const ry = y + 58 + i * 52;
-      const rank = this._text(scene, 34, ry, `${i + 1}.`, '#c6d4f0', 26, { x: 0, y: 0.5 });
-      const dot = scene.add.image(70, ry + 2, 'hud_dot_red').setDepth(this.d + 1);
-      const name = this._text(scene, 92, ry, '', '#ffffff', 26, { x: 0, y: 0.5 });
-      const dmg = this._text(scene, 410, ry, '', '#ffd23b', 26, { x: 1, y: 0.5 });
-      this.lbRows.push({ rank, dot, name, dmg });
-    }
-
-    // Gift legend / special attacks (right)
-    this.giftPanel = scene.add.image(W - 432, y, 'panel_dark').setOrigin(0, 0).setDisplaySize(420, 330).setDepth(this.d).setAlpha(0.9);
-    this.giftTitle = this._text(scene, W - 414, y + 12, '🔥 POSEBNI NAPADI', '#ff9a3b', 26, { x: 0 });
-    this.legendRows = [];
-    const legend = (this.cfg.gifts && this.cfg.gifts.legend) || [];
-    for (let i = 0; i < 6; i++) {
-      const ry = y + 56 + i * 44;
-      const l = legend[i] || { name: '—', minDiamonds: 0 };
-      const nm = this._text(scene, W - 414, ry, `${l.name}`, '#ffffff', 24, { x: 0, y: 0.5 });
-      const dia = this._text(scene, W - 30, ry, `${l.minDiamonds || 0}💠`, '#ffd23b', 22, { x: 1, y: 0.5 });
-      this.legendRows.push({ nm, dia });
-    }
-
-    this.feedY = y;
-    this.feed = []; // last special notifications (drawn above panels)
+    this.statusLine = this._text(scene, W / 2, 252, 'ČEKA SE MEČ', '#8fa3c8', 28, { x: 0.5 });
+    this.viewerLine = this._text(scene, W / 2, 286, '', '#c6d4f0', 24, { x: 0.5 });
   }
 
   _buildAnnouncer(scene) {
@@ -198,13 +166,14 @@ export class Hud {
     this.tugBlueLabel.setText(fmtK(b));
 
     const phases = {
-      countdown: 'PRIpreMA... BORBA USKORO!',
-      fighting: 'BORBA U TOKU!',
-      results: 'KRAJ MEČA!',
+      countdown: 'PRIPREMA MEČA',
+      fighting: 'BORBA U TOKU',
+      results: 'MEČ ZAVRŠEN',
       paused: 'PAUZA',
-      idle: 'ČEKA SE MEČ...',
+      idle: 'ČEKA SE MEČ',
     };
-    this.statusLine.setText(phases[snap.ph] || '');
+    this.statusLine.setText(phases[snap.ph] || 'BORBA U TOKU');
+    this.statusLine.setFontSize(28);
   }
 
   tweensSafe(rect, targetW) {
@@ -217,51 +186,25 @@ export class Hud {
     const parts = [];
     if (tt.sim) parts.push('🤖 SIM AKTIVAN');
     if (tt.state === 'connected') parts.push(`● LIVE @${tt.username}`);
-    else if (tt.state === 'connecting') parts.push('○ SPAJAM NA TIKTOK...');
+    else if (tt.state === 'connecting') parts.push('○ POVEZIVANJE NA TIKTOK');
+    else if (tt.state === 'waiting') parts.push(`○ ČEKAM LIVE @${tt.username || ''}`);
     else if (tt.state === 'idle') parts.push('○ TIKTOK NIJE SPOJEN');
     else if (tt.state) parts.push(`○ ${tt.state.toUpperCase()}`);
     if (tt.viewerCount) parts.push(`👀 ${tt.viewerCount}`);
     if (tt.roomLikes) parts.push(`❤ ${tt.roomLikes}`);
-    this.viewerLine.setText(parts.join('   '));
+    const text = parts.join('   ').slice(0, 58);
+    this.viewerLine.setText(text);
+    this.scene.dock?.updateViewers(tt);
   }
 
-  updateLeaderboard(rows) {
-    for (let i = 0; i < this.lbRows.length; i++) {
-      const row = this.lbRows[i];
-      const d = rows && rows[i];
-      if (!d) {
-        row.name.setText('');
-        row.dmg.setText('');
-        row.dot.setVisible(false);
-        continue;
-      }
-      row.name.setText((d.name || '').slice(0, 14));
-      row.dmg.setText(fmtK(d.dmg));
-      row.dot.setVisible(true);
-      row.dot.setTexture(d.team === 'blue' ? 'hud_dot_blue' : 'hud_dot_red');
-    }
-  }
-
+  // Leaderboard and special-attack legend now live in the responsive HTML dock.
+  updateLeaderboard(rows) { this.scene.dock?.updateLeaderboard(rows); }
   setTeamNames(cfg) {
     if (!cfg?.teams) return;
-    this.redName.setText(cfg.teams.red?.name || 'RED');
-    this.blueName.setText(cfg.teams.blue?.name || 'BLUE');
+    this.redName.setText(displayTeamName(cfg.teams.red?.name || 'RED'));
+    this.blueName.setText(displayTeamName(cfg.teams.blue?.name || 'BLUE'));
   }
-
-  rebuildLegend(cfg) {
-    const legend = (cfg?.gifts && cfg.gifts.legend) || [];
-    for (let i = 0; i < this.legendRows.length; i++) {
-      const row = this.legendRows[i];
-      const l = legend[i];
-      if (!l) {
-        row.nm.setText('—');
-        row.dia.setText('');
-        continue;
-      }
-      row.nm.setText(String(l.name || l.special || '—').slice(0, 18));
-      row.dia.setText(l.minDiamonds ? `${l.minDiamonds}💠` : '');
-    }
-  }
+  rebuildLegend(cfg) { this.scene.dock?.rebuildLegend(cfg); }
 
   updatePortraitTextures(texKey, team) {
     if (team === 'red') this.redPortrait.setTexture(texKey);
@@ -287,7 +230,7 @@ export class Hud {
       const dim = scene.add.rectangle(this.W / 2, this.H / 2, this.W, this.H, 0x04060c, 0.55);
       const ring1 = scene.add.image(this.W / 2, this.H * 0.40, 'hud_ring').setDisplaySize(300, 300).setTint(0xff3b4e);
       const ring2 = scene.add.image(this.W / 2, this.H * 0.40, 'hud_ring').setDisplaySize(300, 300).setTint(0x2f7bff);
-      const title = this._text(scene, this.W / 2, this.H * 0.40, 'ČEKAJU GLEDAOCI...', '#ffd23b', 54, { x: 0.5, y: 0.5 });
+      const title = this._text(scene, this.W / 2, this.H * 0.40, 'ČEKAJU GLEDAOCI', '#ffd23b', 54, { x: 0.5, y: 0.5 });
       const sub = this._text(scene, this.W / 2, this.H * 0.48, 'POŠALJI ❤️ NA LIVE I UĐI U ARENU', '#c6d4f0', 26, { x: 0.5, y: 0.5 });
       const sub2 = this._text(scene, this.W / 2, this.H * 0.53, 'SAICIC = CRVENI  ·  VUCIC = PLAVI', '#8fa3c8', 22, { x: 0.5, y: 0.5 });
       g.add([dim, ring1, ring2, title, sub, sub2]);
@@ -337,19 +280,9 @@ export class Hud {
     });
   }
 
-  feedSpecial(text, team) {
-    // transient floating row above the right panel
-    const y = this.feedY - 30 - this.feed.length * 40;
-    const t = this.scene.add.text(this.W - 30, y, text, {
-      fontFamily: FONT, fontSize: '22px',
-      fill: team === 'blue' ? '#8fc2ff' : '#ffab9c',
-      stroke: '#04060c', strokeThickness: 4,
-    }).setOrigin(1, 0.5).setDepth(139);
-    this.feed.push(t);
-    this.scene.tweens.add({
-      targets: t, alpha: 0, delay: 2600, duration: 400,
-      onComplete: () => { this.feed.shift(); t.destroy(); this.feed.forEach((f, i) => f.y = this.feedY - 30 - i * 40); },
-    });
+  feedSpecial(text) {
+    // Live notifications render in the dedicated HTML strip above the dock.
+    window.svvLiveFeed?.(text);
   }
 
   big(text, sub, color = '#ffd23b', hold = 1400) {

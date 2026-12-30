@@ -35,6 +35,8 @@ test('E2E: server, sockets, admin API, simulator, portraits', async (t) => {
 
   const noAuth = await fetch(`${BASE}/api/state`);
   assert.equal(noAuth.status, 401);
+  const diagnosticsNoAuth = await fetch(`${BASE}/api/admin/tiktok/diagnostics`);
+  assert.equal(diagnosticsNoAuth.status, 401);
 
   const cfg = await (await fetch(`${BASE}/api/config`, { headers: { 'x-admin-token': login.token } })).json();
   assert.ok(cfg.config.combat.arenaWidth === 1080, 'config served');
@@ -108,6 +110,16 @@ test('E2E: server, sockets, admin API, simulator, portraits', async (t) => {
   assert.ok(state.players.length >= 35, `players registered: ${state.players.length}`);
   const simPlayers = state.players.filter((p) => p.sim);
   assert.equal(simPlayers.length, state.players.length, 'sim players are flagged');
+
+  const diagnosticsResponse = await fetch(`${BASE}/api/admin/tiktok/diagnostics`, {
+    headers: { 'x-admin-token': login.token },
+  });
+  assert.equal(diagnosticsResponse.status, 200);
+  const diagnostics = await diagnosticsResponse.json();
+  assert.equal(diagnostics.tiktok.roomStats.snapshotClaim, false);
+  assert.equal(diagnostics.game.createdPlayers, 0, 'SIM joins are not real player evidence');
+  assert.ok(diagnostics.game.simCreatedPlayers > 0, 'SIM joins have separate counters');
+  assert.ok(Array.isArray(diagnostics.tiktok.recentRaw));
 
   // --- admin match commands ---
   for (const cmd of ['pauseMatch', 'resumeMatch', 'restartMatch']) {

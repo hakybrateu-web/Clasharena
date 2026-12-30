@@ -5,12 +5,13 @@
 // plays effects.
 // ------------------------------------------------------------------
 
-import { FxLayer } from './fx.js?v=28';
-import { Hud } from './ui.js?v=28';
-import SFX from './sfx.js?v=28';
+import { FxLayer } from './fx.js?v=30';
+import { Hud } from './ui.js?v=30';
+import { Dock } from './dock.js?v=30';
+import SFX from './sfx.js?v=30';
 import {
   makeRing, makeGlow, makeCrown, buildAvatarDisc, makeCircle,
-} from './textures.js?v=28';
+} from './textures.js?v=30';
 
 const W = 1080;
 const H = 1920;
@@ -29,6 +30,10 @@ class BattleScene extends Phaser.Scene {
     // real commander portraits supplied by the operator (original photo pixels)
     this.load.image('cmd_red', 'assets/portraits/saicic-original.jpg');
     this.load.image('cmd_blue', 'assets/portraits/vucic-original.jpg');
+    // Technically enhanced copies preserve the original photo pixels/identity.
+    const mobile = window.innerWidth < 600;
+    this.load.image('cmd_red_hi', mobile ? 'assets/portraits/saicic-mobile.webp' : 'assets/portraits/saicic-improved.jpg');
+    this.load.image('cmd_blue_hi', mobile ? 'assets/portraits/vucic-mobile.webp' : 'assets/portraits/vucic-improved.jpg');
   }
 
   create() {
@@ -45,14 +50,15 @@ class BattleScene extends Phaser.Scene {
     makeCircle(this, 'wpndot', 9, 0xffffff);
 
     // circular crops of the real commander portraits (header + arena)
-    buildAvatarDisc(this, 'cmd_red_round', 'cmd_red', 256, 0xff3b4e);
-    buildAvatarDisc(this, 'cmd_blue_round', 'cmd_blue', 256, 0x2f7bff);
+    buildAvatarDisc(this, 'cmd_red_round', 'cmd_red_hi', 256, 0xff3b4e);
+    buildAvatarDisc(this, 'cmd_blue_round', 'cmd_blue_hi', 256, 0x2f7bff);
 
     // background
     this.add.image(W / 2, H / 2, 'bg').setDisplaySize(W, H).setDepth(0);
     const divider = this.add.rectangle(W / 2, H / 2, 10, H, 0x8fd4ff, 0.22).setDepth(1).setBlendMode(Phaser.BlendModes.ADD);
     this.tweens.add({ targets: divider, alpha: { from: 0.12, to: 0.3 }, duration: 1200, yoyo: true, repeat: -1 });
 
+    this.dock = new Dock(this.cfg);
     this.hud = new Hud(this, W, H, this.cfg);
     this.fx = new FxLayer(this, this.cfg, quality);
 
@@ -116,7 +122,7 @@ class BattleScene extends Phaser.Scene {
       chip.style.color = c;
       chip.style.borderColor = c;
     };
-    setChip('SPAJO...', '#8fa3c8');
+    setChip('POVEZIVANJE SA SERVEROM', '#8fa3c8');
     this._lastSnap = 0;
     this._setChip = setChip;
 
@@ -134,7 +140,7 @@ class BattleScene extends Phaser.Scene {
       }
       setChip(`NET: OFF (${errCount})`, '#ff3b4e');
       try {
-        this.hud.statusLine.setText(`SERVER NE ODGOVARA (${errCount}). POKUSAVAM...`);
+        this.hud.statusLine.setText('SERVER VAN LINIJE — REKONEKCIJA');
         this.hud.statusLine.setColor(0xff3b4e);
       } catch (e) { /* hud not ready yet */ }
     });
@@ -145,6 +151,7 @@ class BattleScene extends Phaser.Scene {
       this.hud.cfg = this.cfg;
       this.hud.setTeamNames(this.cfg);
       this.hud.rebuildLegend(this.cfg);
+      SFX.configure(this.cfg.audio);
       this.hud.updateViewers(msg.tiktok);
       (msg.players || []).forEach((p) => this.ensureView(p, true));
       this.applyPortraitVersions(msg.portraitVersions || {});
@@ -161,8 +168,20 @@ class BattleScene extends Phaser.Scene {
       for (const ev of events) this.handleEvent(ev);
     });
 
+    s.on('cfg', (cfg) => {
+      if (!cfg) return;
+      this.cfg = cfg;
+      window.GAME_CFG = cfg;
+      this.hud.cfg = cfg;
+      this.fx.cfg = cfg;
+      this.hud.setTeamNames(cfg);
+      this.hud.rebuildLegend(cfg);
+      SFX.configure(cfg.audio);
+    });
+
     s.on('disconnect', () => {
-      this.hud.viewerLine.setText('VEZA PREKINUTA - REKONEKCIJA...');
+      this.hud.viewerLine.setText('VEZA PREKINUTA — REKONEKCIJA');
+      this.dock?.feed('VEZA SA SERVEROM PREKINUTA — REKONEKCIJA');
     });
 
     // Some proxies (carrier / preview gateways) swallow socket.io polling
@@ -188,6 +207,7 @@ class BattleScene extends Phaser.Scene {
         this.hud.cfg = this.cfg;
         this.hud.setTeamNames(this.cfg);
         this.hud.rebuildLegend(this.cfg);
+        SFX.configure(this.cfg.audio);
         this.hud.updateViewers(d.tiktok || {});
       }
       if (d.snap) { this.snapshot = d.snap; this.hud.updateTop(d.snap, this.cfg); }
@@ -307,17 +327,20 @@ class BattleScene extends Phaser.Scene {
     view.scaleDirty = true;
     view.avatarWanted = null;
 
-    if (p.avatar) this.queueAvatar(view, p.avatar);
-    else if (!view.avatarKey) this.setFallbackAvatar(view);
-
+    // Register first and always have a correctly sized fallback. A data URL
+    // can finish asynchronously after the first Phaser update; without this,
+    // the blank 16px texture can leave a huge scale on the real avatar.
     this.views.set(p.id, view);
+    this.setFallbackAvatar(view);
+    if (p.avatar) this.queueAvatar(view, p.avatar);
+
     return view;
   }
 
-  /** Canvas display name: [SIM] suffix becomes a robot badge. */
+  /** Canvas display name; simulated viewers keep their explicit [SIM] badge. */
   displayName(view) {
-    const nm = view.nickname || '?';
-    return view.sim ? nm.replace(/\s*\[SIM\]\s*$/i, ' 🤖') : nm;
+    // Keep the explicit [SIM] badge readable on devices without emoji fonts.
+    return view.nickname || '?';
   }
 
   updateViewFromData(view, p) {
@@ -346,10 +369,13 @@ class BattleScene extends Phaser.Scene {
   }
 
   setFallbackAvatar(view) {
-    const key = `fallback_${view.team}`;
+    const key = `fallback_${view.team}_${view.id}`;
     if (!this.textures.exists(key)) buildAvatarDisc(this, key, null, 96, TEAM_COLOR[view.team], initialsOf(view.nickname));
+    this.tweens.killTweensOf(view.disc);
     view.avatarKey = key;
     view.disc.setTexture(key);
+    const d = view.radius * 2;
+    view.disc.setDisplaySize(d, d);
     view.scaleDirty = true;
   }
 
@@ -377,17 +403,20 @@ class BattleScene extends Phaser.Scene {
 
     const finish = (srcKey) => {
       this.avatarLoading--;
-      if (srcKey) {
-        this.avatars.set(item.url, srcKey);
-        const v = this.views.get(item.viewId);
-        if (v && v.avatarWanted === item.url) this.applyAvatar(v, srcKey);
+      const v = this.views.get(item.viewId);
+      if (v && v.avatarWanted === item.url) {
+        if (srcKey) {
+          this.avatars.set(item.url, srcKey);
+          this.applyAvatar(v, srcKey);
+        } else {
+          this.setFallbackAvatar(v);
+        }
       }
       this.pumpAvatarQueue();
     };
 
     if (item.url.startsWith('data:')) {
       const key = 'avdata' + (++this.avatarKeys);
-      this.textures.addBase64(key, item.url);
       let settled = false;
       const onAdd = (k) => {
         if (k !== key || settled) return;
@@ -396,6 +425,7 @@ class BattleScene extends Phaser.Scene {
         finish(key);
       };
       this.textures.on(Phaser.Textures.Events.ADD, onAdd);
+      this.textures.addBase64(key, item.url);
       this.time.delayedCall(2000, () => {
         if (!settled) {
           settled = true;
@@ -428,13 +458,16 @@ class BattleScene extends Phaser.Scene {
   applyAvatar(view, srcKey) {
     const size = view.radius >= 50 ? 120 : 96;
     const key = `av_${view.id}_${size}`;
+    this.tweens.killTweensOf(view.disc);
     buildAvatarDisc(this, key, srcKey, size, TEAM_COLOR[view.team], initialsOf(view.nickname));
     view.avatarKey = key;
     view.disc.setTexture(key);
+    // setTexture changes the frame but deliberately preserves scale in
+    // Phaser. Set the display size for the new texture immediately so an
+    // earlier blank-texture resize cannot leak into this avatar.
+    const d = view.radius * 2;
+    view.disc.setDisplaySize(d, d);
     view.scaleDirty = true;
-    // pop-in
-    view.disc.setScale(view.disc.scale * 0.6);
-    this.tweens.add({ targets: view.disc, scale: view.disc.scale / 0.6, duration: 200, ease: 'Back.easeOut' });
   }
 
   // ----------------------------------------------------------------
@@ -476,7 +509,7 @@ class BattleScene extends Phaser.Scene {
         if (view) {
           this.setTeam(view, ev.team);
           this.fx.upgradeGlow(view, ev.team);
-          this.hud.announce(`${view.nickname} MENJA TIM!`, ev.team);
+          this.hud.announce(`${view.nickname} MENJANJA TIM!`, ev.team);
           SFX.teamSwitch();
         }
         break;
@@ -549,6 +582,7 @@ class BattleScene extends Phaser.Scene {
         break;
       }
       case 'beam': this.fx.beam(ev); SFX.boom(); this.shake(0.005, 200); break;
+      case 'impact': this.fx.impact(ev); break;
       case 'heal': this.fx.heal(ev); SFX.upgrade(); break;
       case 'sp': {
         this.fx.specialStart(ev);
@@ -602,6 +636,19 @@ class BattleScene extends Phaser.Scene {
         }
         break;
       }
+      case 'resetAll': {
+        // A full admin reset also removes old fighters. Ordinary match
+        // resets deliberately keep the roster and its avatar textures.
+        for (const view of this.views.values()) {
+          view.root.setVisible(false);
+          if (!this.freeViews.includes(view)) this.freeViews.push(view);
+        }
+        this.views.clear();
+        this.avatarQueue.length = 0;
+        this.snapshot = null;
+        this.hud.hideResults();
+        break;
+      }
       case 'reset': {
         for (const view of this.views.values()) {
           view.hpPct = 100;
@@ -611,6 +658,16 @@ class BattleScene extends Phaser.Scene {
         break;
       }
       case 'portrait': this.loadPortrait(ev.team, ev.v); break;
+      case 'cfg': {
+        this.cfg = ev.cfg;
+        window.GAME_CFG = ev.cfg;
+        this.hud.cfg = ev.cfg;
+        this.fx.cfg = ev.cfg;
+        this.hud.setTeamNames(ev.cfg);
+        this.hud.rebuildLegend(ev.cfg);
+        SFX.configure(ev.cfg.audio);
+        break;
+      }
       default: break;
     }
   }
@@ -820,7 +877,7 @@ function defaultCfg() {
     weapons: [],
     gifts: { legend: [] },
     specials: {},
-    combat: { arenaWidth: W, arenaHeight: H, battleTop: 360, battleBottom: 1540 },
+    combat: { arenaWidth: W, arenaHeight: H, battleTop: 360, battleBottom: 1200 },
     perf: { quality: 'auto' },
   };
 }
@@ -829,6 +886,7 @@ function defaultCfg() {
 // Boot
 // ----------------------------------------------------------------
 window.addEventListener('DOMContentLoaded', () => {
+  window.__sfx = SFX;
   // ---- audio: preferences, unlock on first gesture, UI buttons ----
   try {
     SFX.setSfxEnabled(localStorage.getItem('svv_sfx') !== '0');
@@ -836,21 +894,23 @@ window.addEventListener('DOMContentLoaded', () => {
   } catch (e) { /* ignore */ }
   const sndBtn = document.getElementById('sndBtn');
   const musBtn = document.getElementById('musBtn');
-  const hint = document.getElementById('sndHint');
+  let hint = document.getElementById('sndHint');
   const refreshBtns = () => {
-    if (sndBtn) sndBtn.textContent = SFX.sfxEnabled ? '🔊' : '🔇';
-    if (musBtn) musBtn.textContent = SFX.musicEnabled ? '🎵' : '🎵🚫';
+    if (sndBtn) { sndBtn.textContent = SFX.sfxEnabled ? 'SFX' : 'MUTE'; sndBtn.title = SFX.sfxEnabled ? 'Efekti zvuka: ON' : 'Efekti zvuka: OFF'; }
+    if (musBtn) { musBtn.textContent = SFX.musicEnabled ? 'MUZ' : 'MUTE'; musBtn.title = SFX.musicEnabled ? 'Muzika: ON' : 'Muzika: OFF'; }
   };
   refreshBtns();
 
   const unlockAudio = () => {
     SFX.unlock();
-    if (hint) hint.remove();
-    window.removeEventListener('pointerdown', unlockAudio);
-    window.removeEventListener('touchstart', unlockAudio);
+    if (hint) { hint.remove(); hint = null; }
   };
+  // Keep listening: later taps also resume a context suspended by Android/Chrome.
   window.addEventListener('pointerdown', unlockAudio, { passive: true });
   window.addEventListener('touchstart', unlockAudio, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) SFX.unlock();
+  });
 
   if (sndBtn) sndBtn.addEventListener('click', () => {
     SFX.unlock();
@@ -870,7 +930,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const setDemoState = (on) => {
     if (!demoBtn) return;
     demoBtn.classList.toggle('active', on);
-    demoBtn.textContent = on ? '🤖 DEMO ✕' : '🤖 DEMO';
+    demoBtn.textContent = on ? 'STOP' : 'DEMO';
+    demoBtn.title = on ? 'Zaustavi simulaciju' : 'Pokreni simulaciju';
   };
   window.addEventListener('svv-demo-state', (e) => setDemoState(!!e.detail));
   // Universal admin command: Socket.IO when connected, plain HTTP otherwise —
@@ -922,7 +983,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const friendlyErr = (m) => {
     const s = String(m || '');
     if (/NIJE LIVE|UserOffline|not.*live|FetchIsLive|waiting/i.test(s)) return 'Kanal još NIJE LIVE — server automatski proverava svakih 15s i uključuje igru čim kreneš.';
-    if (/SignError|euler|403|quota/i.test(s)) return 'TikTok potpisivanje blokirano. Besplatan ključ na eulerstream.com → .env → API_KEY= → restart.';
+    if (/SignError|euler|403|quota/i.test(s)) return 'TikTok potpisivanje blokirano. Proveri Euler Stream uslove i, ako je potrebno, podesi API_KEY → restart.';
     if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|ECONNRESET|Room ID|fetchRoomId/i.test(s)) return 'Server ne može da priđe TikTok-u (Arena preview sandbox blokira TikTok). Pokreni na Render.com ili svom PC-ju → vidi docs/TIKTOK-SETUP.md.';
     if (/EnterRoom/i.test(s)) return 'Ne mogu da uđem u sobu. Proveri da je kanal zaista LIVE.';
     return s.slice(0, 160);
@@ -956,12 +1017,12 @@ window.addEventListener('DOMContentLoaded', () => {
       const f = friendlyErr(d.error || d.friendly);
       if (d.ok) {
         if (ttMsg2) { ttMsg2.textContent = `POVEZANO ✓ @${username} — gledaoci automatski ulaze u arenu.`; ttMsg2.style.color = '#43e97b'; }
-        if (ttBtn) ttBtn.textContent = `📡 LIVE @${username}`;
+        if (ttBtn) { ttBtn.textContent = 'LIVE'; ttBtn.title = `@${username}`; ttBtn.classList.add('live'); }
         setTimeout(() => setTtBox(false), 1400);
       } else {
         const waiting = /NIJE LIVE|waiting/i.test(String(d.state || '') + ' ' + f);
         if (ttMsg2) { ttMsg2.textContent = f; ttMsg2.style.color = waiting ? '#ffd23b' : '#ff3b4e'; }
-        if (waiting && ttBtn) ttBtn.textContent = `📡 ČEKAM @${username}`;
+        if (waiting && ttBtn) { ttBtn.textContent = 'CHECK'; ttBtn.title = `Čekam @${username}`; }
         // Waiting for LIVE is normal — close the dialog so the arena is visible
         // while the backend keeps polling every 15s.
         if (waiting) setTimeout(() => setTtBox(false), 2600);
@@ -989,7 +1050,9 @@ window.addEventListener('DOMContentLoaded', () => {
           setTtBox(true);
         } else {
           if (d?.tiktok?.username && ttBtn) {
-            ttBtn.textContent = st === 'connected' ? `📡 LIVE @${d.tiktok.username}` : `📡 ČEKAM @${d.tiktok.username}`;
+            ttBtn.textContent = st === 'connected' ? 'LIVE' : 'CHECK';
+            ttBtn.title = `${d.tiktok.username || ''}`;
+            ttBtn.classList.toggle('live', st === 'connected');
           }
           setTtBox(false);
         }
@@ -1001,9 +1064,10 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('svv-tiktok-status', (e) => {
     const d = e.detail || {};
     if (ttBtn) {
-      if (d.state === 'connected') ttBtn.textContent = `📡 LIVE @${d.username || ''}`;
-      else if (d.state === 'waiting' || d.state === 'connecting') ttBtn.textContent = `📡 ČEKAM @${d.username || ''}`;
-      else ttBtn.textContent = '📡 TIKTOK';
+      if (d.state === 'connected') { ttBtn.textContent = 'LIVE'; ttBtn.classList.add('live'); }
+      else if (d.state === 'waiting' || d.state === 'connecting') { ttBtn.textContent = 'CHECK'; ttBtn.classList.remove('live'); }
+      else { ttBtn.textContent = 'TIKTOK'; ttBtn.classList.remove('live'); }
+      ttBtn.title = d.username ? `@${d.username}` : 'Poveži TikTok LIVE';
     }
     if (d.state === 'connected' && ttBox && !ttBox.hidden) {
       if (ttMsg2) { ttMsg2.textContent = `POVEZANO ✓ @${d.username}`; ttMsg2.style.color = '#43e97b'; }
@@ -1012,7 +1076,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   const start = () => {
-    new Phaser.Game({
+    window.__game = new Phaser.Game({
       type: Phaser.CANVAS,
       parent: 'game',
       width: W,

@@ -13,6 +13,7 @@ import path from 'node:path';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'svv-engine-'));
 
 const { GameServer } = await import('../server/game.js');
+const { combatTick, applyDamage } = await import('../server/combat.js');
 const { testConfig, wait } = await import('./helpers.mjs');
 
 function headlessGame(t, overrides = {}) {
@@ -40,10 +41,26 @@ test('duplicate joins never create duplicate players and keep team', (t) => {
   const g = headlessGame(t);
   join(g, 1);
   join(g, 2);
+  g._events.length = 0;
   join(g, 1);
   join(g, 1);
   assert.equal(g.players.size, 2);
   assert.equal(g.players.get('u1').team, 'red');
+  assert.equal(g._events.filter((e) => e.t === 'pjoin').length, 0);
+});
+
+test('partial viewer identities resolve to the same player', (t) => {
+  const g = headlessGame(t);
+  join(g, 1, { userId: '12345', uniqueId: 'alice', secUid: 'sec-alice' });
+  const p = g.players.get('12345');
+  assert.ok(p);
+  join(g, 99, { userId: '12345', uniqueId: 'alice' });
+  join(g, 100, { userId: '', uniqueId: 'alice', secUid: 'sec-alice' });
+  assert.equal(g.players.size, 1);
+  g.ingest({ kind: 'like', user: { id: '12345' }, likeCount: 100 });
+  g.ingest({ kind: 'chat', user: { displayId: 'alice' }, comment: 'vucic' });
+  assert.equal(p.likes, 100);
+  assert.equal(p.team, 'blue');
 });
 
 test('team switching by comment preserves damage and level', (t) => {
@@ -117,16 +134,135 @@ test('special gift triggers a special attack', (t) => {
   assert.ok(sp.length >= 1, 'expected a special attack event');
 });
 
-test('combat: players take damage, die, respawn', async (t) => {
+test('combat: projectiles deal damage, kills are accounted, respawn works', (t) => {
   const g = headlessGame(t);
+  clearInterval(g._timer);
+  clearInterval(g._saveTimer);
   for (let i = 0; i < 8; i++) join(g, i);
   g.matchMachine.startFighting();
-  await wait(5000);
+  g.now = Date.now();
+
+  // Drive the authoritative simulation with a fixed 100 ms clock. This
+  // tests real projectile/collision code without a random wall-clock wait.
+  let sawProjectileEvent = false;
+  for (let i = 0; i < 120; i++) {
+    g.now += 100;
+    combatTick(g);
+    sawProjectileEvent ||= g._events.some((e) => e.t === 'shot' || e.t === 'impact');
+  }
   const dmg = g.match.damage;
-  assert.ok(dmg.red + dmg.blue > 100, 'combat should deal damage, got ' + (dmg.red + dmg.blue));
-  const anyKill = [...g.players.values()].some((p) => p.kills > 0);
-  const anyDeath = [...g.players.values()].some((p) => !p.alive);
-  assert.ok(anyKill || anyDeath || dmg.red + dmg.blue > 400, 'kills or deaths should occur');
+  assert.ok(dmg.red + dmg.blue > 0, 'combat should deal damage, got ' + (dmg.red + dmg.blue));
+  assert.ok(sawProjectileEvent, 'projectile shot/impact events should be emitted');
+
+  // Start the accounting assertion from a known living pair, independent of
+  // any earlier random eliminations during the projectile simulation.
+  for (const p of g.players.values()) {
+    p.alive = true;
+    p.active = true;
+    p.hp = p.maxHp;
+    p.invulnerableUntil = 0;
+  }
+  const attacker = [...g.players.values()].find((p) => p.team === 'red');
+  const victim = [...g.players.values()].find((p) => p.team === 'blue');
+  assert.ok(attacker && victim);
+  const killsBefore = attacker.kills;
+  const deathsBefore = victim.deaths;
+  const kosBefore = g.match.kos.red;
+  applyDamage(g, attacker, victim, victim.hp + 1);
+  assert.equal(victim.alive, false);
+  assert.equal(victim.deaths, deathsBefore + 1);
+  assert.equal(attacker.kills, killsBefore + 1);
+  assert.equal(g.match.kos.red, kosBefore + 1);
+
+  g.now += g.cfg.combat.respawnDelaySec * 1000 + 100;
+  combatTick(g);
+  assert.equal(victim.alive, true);
+  assert.equal(victim.hp, victim.maxHp);
+});
+
+test('out-of-order chat, likes, gifts and social events join once', (t) => {
+  const g = headlessGame(t);
+  const user = { userId: '42', displayId: 'bob', nickname: 'Bob' };
+  g.ingest({ kind: 'like', user, likeCount: 100 });
+  assert.equal(g.players.size, 1);
+  assert.equal(g.players.get('42').likes, 100);
+  assert.equal(g.players.get('42').likeTier, 1);
+
+  g.ingest({ kind: 'chat', user, comment: 'vucic' });
+  assert.equal(g.players.get('42').team, 'blue');
+  g.ingest({ kind: 'gift', user, giftName: 'Rose', diamondCount: 1, giftType: 2, repeatCount: 1, repeatEnd: true });
+  assert.equal(g.players.get('42').diamonds, 1);
+  assert.doesNotThrow(() => g.ingest({ kind: 'follow', user }));
+  assert.doesNotThrow(() => g.ingest({ kind: 'share', user }));
+  assert.equal(g.players.size, 1);
+});
+
+test('restored players stay offline until a real event and idle start numbers the match', (t) => {
+  const g = headlessGame(t);
+  assert.equal(g._restorePlayer('42', { uniqueId: 'alice', nickname: 'Alice', team: 'red' }), true);
+  const p = g.players.get('42');
+  assert.equal(p.active, false);
+  assert.equal(p.restored, true);
+  g.beginMatchState();
+  assert.equal(p.active, false);
+  assert.deepEqual(g.teamCounts(), { red: 0, blue: 0 });
+
+  g.ingest({ kind: 'like', user: { userId: '42', uniqueId: 'alice' }, likeCount: 1 });
+  assert.equal(p.active, true);
+  assert.equal(p.restored, false);
+  assert.deepEqual(g.teamCounts(), { red: 1, blue: 0 });
+
+  const idle = headlessGame(t);
+  idle.command('startMatch');
+  assert.equal(idle.match.number, 1);
+  assert.equal(idle.match.phase, 'fighting');
+});
+
+test('combo cleanup cancels delayed special timers on reset', (t) => {
+  const g = headlessGame(t);
+  join(g, 1);
+  g.match.phase = 'fighting';
+  g.triggerSpecial('combo', 'red', g.players.get('u1').id, 1);
+  assert.equal(g._specialTimers.size, 2);
+  g.command('resetAll');
+  assert.equal(g._specialTimers.size, 0);
+  assert.equal(g.players.size, 0);
+});
+
+test('simulator cleanup removes queued and owned combat artifacts only', async (t) => {
+  const { Simulator } = await import('../server/simulator.js');
+  const g = headlessGame(t);
+  g.ingest({ kind: 'join', sim: true, user: { userId: 'sim-1', uniqueId: 'fake', nickname: 'Fake [SIM]' } });
+  g.ingest({ kind: 'join', sim: false, user: { userId: 'real-1', uniqueId: 'real', nickname: 'Real' } });
+  const simPlayer = g.players.get('sim-1');
+  const realPlayer = g.players.get('real-1');
+  g.queue.push(
+    { kind: 'like', sim: true, user: { userId: 'sim-1' }, likeCount: 1 },
+    { kind: 'like', sim: false, user: { userId: 'real-1' }, likeCount: 1 },
+  );
+  g.projectiles.push(
+    { ownerId: simPlayer.id, sim: true },
+    { ownerId: realPlayer.id, sim: false },
+  );
+  g.pendingStrikes.push(
+    { sourceId: simPlayer.id, sim: true },
+    { sourceId: realPlayer.id, sim: false },
+  );
+  g.triggerSpecial('combo', simPlayer.team, simPlayer.id, 1);
+  assert.equal(g._specialTimers.size, 2);
+
+  const simulator = new Simulator(g);
+  simulator.clearPlayers();
+  assert.equal(g.players.has('sim-1'), false);
+  assert.equal(g.players.has('real-1'), true);
+  assert.ok(g.queue.every((ev) => ev.sim !== true));
+  assert.ok(g.projectiles.every((proj) => proj.ownerId === realPlayer.id));
+  assert.ok(g.pendingStrikes.every((strike) => strike.sourceId === realPlayer.id));
+  assert.equal(g._specialTimers.size, 0);
+
+  g.tiktok = { state: 'connected' };
+  assert.equal(simulator.start({ viewers: 2 }), false);
+  assert.equal(simulator.running, false);
 });
 
 test('damage progression increases level and size', async (t) => {

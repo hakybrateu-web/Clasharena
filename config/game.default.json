@@ -8,12 +8,12 @@
   "teams": {
     "red": {
       "name": "SAICIC",
-      "portrait": "assets/commander-red.jpg",
+      "portrait": "assets/portraits/saicic-improved.jpg",
       "color": "#ff3b4e"
     },
     "blue": {
       "name": "VUCIC",
-      "portrait": "assets/commander-blue.jpg",
+      "portrait": "assets/portraits/vucic-improved.jpg",
       "color": "#2f7bff"
     }
   },
@@ -36,12 +36,18 @@
     "arenaWidth": 1080,
     "arenaHeight": 1920,
     "battleTop": 360,
-    "battleBottom": 1540,
+    "battleBottom": 1200,
     "damageNumbers": true
   },
   "autoJoin": true,
   "autoRespawn": true,
   "showDamageNumbers": true,
+  "audio": {
+    "music": true,
+    "sfx": true,
+    "musicVolume": 0.4,
+    "sfxVolume": 0.9
+  },
   "likes": {
     "threshold": 100,
     "maxTier": 4,

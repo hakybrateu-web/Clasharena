@@ -1,4 +1,4 @@
-# Deployment — free options
+# Deployment
 
 The whole stack is one Node.js process (HTTP + Socket.IO + TikTok connector).
 It needs ~100 MB RAM and no database.
@@ -7,13 +7,15 @@ It needs ~100 MB RAM and no database.
 
 Best latency and zero cost. The streamer's phone and the PC must reach the server.
 
-1. Install Node.js 20+.
+1. Install Node.js 22 (the tested runtime).
 2. Copy the project ZIP, unzip, then:
 
 ```bash
-npm install
+npm ci
 npm start
 ```
+
+The server creates `data/` automatically; no existing state database is needed.
 
 3. Find your PC's LAN IP (e.g. `192.168.1.42`).
 4. On the phone (same Wi-Fi): open `http://192.168.1.42:3000/` for the game,
@@ -26,29 +28,31 @@ Keep the terminal open while streaming. `Ctrl+C` stops everything cleanly.
 - Windows: `npx pm2 start server/index.js --name saicic-vucic && npx pm2 save`
 - Linux/macOS: `npm i -g pm2 && pm2 start server/index.js && pm2 save`
 
-## Option B — free VPS-style hosts (Render.com free tier, Fly.io, Railway trial)
+## Option B — Render or another WebSocket-capable host
 
-Any host that runs `npm start` and supports **WebSocket** works. Example for
-Render (free web service):
+Any host that runs `npm start` and supports **WebSocket** works. This repository
+includes a `render.yaml` blueprint; availability, sleep behavior, disks, and
+pricing vary by region and account. Example for Render:
 
 1. Push this repo to GitHub.
-2. Create a *Web Service* → build `npm install`, start `npm start`.
+2. Create a *Web Service* → build `npm ci`, start `npm start`.
 3. Set env vars: `ADMIN_PIN`, optionally `API_KEY`, `TIKTOK_USERNAME`.
 4. Render supports WebSockets and provides a HTTPS URL. Open
    `https://your-app.onrender.com/` on the phone.
 
 Notes:
-- Free instances sleep after inactivity; the TikTok connection re-establishes
-  automatically on wake (reconnect with backoff is built in).
-- `DATA_DIR` is ephemeral on free tiers — progression resets on redeploy.
-  For persistence mount a disk (Render/Fly both offer small free disks) and
-  set `DATA_DIR=/path/to/disk`.
+- Sleep behavior depends on the provider and plan. Reconnect with backoff is
+  built in, but verify the wake/reconnect behavior on the actual host.
+- `DATA_DIR` must be on persistent storage. A redeploy or ephemeral filesystem
+  can erase progression; mount an appropriate volume/disk and set
+  `DATA_DIR=/path/to/disk`. Verify the provider's current terms before release.
 
-## Option C — Oracle Cloud / Google Cloud free VPS
+## Option C — Oracle Cloud / Google Cloud VPS
 
-1. Create a free VM (Ubuntu).
-2. `sudo apt install nodejs npm` (Node 20+; use NodeSource if needed).
-3. Copy the project, `npm install`, then run under pm2:
+1. Create a VM (Ubuntu).
+2. Install Node.js 22 (`sudo apt install nodejs npm` may be too old; use
+   NodeSource or another Node 22 package source).
+3. Copy the project, `npm ci`, then run under pm2:
 
 ```bash
 sudo npm i -g pm2
@@ -72,13 +76,13 @@ location / {
 
 ## The TikTok signing service
 
-`TikTok-Live-Connector` signs its WebSocket connection through Euler Stream's
-free endpoint. No account is needed for a single connection. If you get
-`SignError`/`FetchIsLiveError` or you run many shows per day, register a free
-API key at <https://www.eulerstream.com> and put it in `.env`:
+`TikTok-Live-Connector` may support an optional Euler Stream signing API key.
+The app does not bundle or guarantee a free signing endpoint. If the connector
+requires one, register at <https://www.eulerstream.com>, review its current
+pricing/terms, and put the key in `.env`:
 
 ```
-API_KEY=your-free-key
+API_KEY=your-api-key
 ```
 
 The key is only used server-side and is never sent to browsers.
@@ -102,21 +106,19 @@ One process, one port — nothing else to expose.
 Keep the phone on a charger and enable *Stay awake* in developer options for
 long streams.
 
-## Stream view vs admin view (v2.6)
+## Stream view vs admin view
 
-The game page now has two views:
+The game page is operator-friendly by default. For clean LIVE capture, append
+`?stream=1` to the game URL; this hides DEMO/ADMIN/TIKTOK, NET, and the other
+operator controls. The full control panel is always at `/admin/`.
 
-- **STREAM VIEW (default)** — pure gameplay: no DEMO/ADMIN/TIKTOK buttons,
-  no net chip, no development tools. This is what your viewers see.
-- **ADMIN VIEW** — open the game URL with `?admin=1`
-  (e.g. `http://localhost:3300/?admin=1`) to also get the 🤖 DEMO,
-  🎯 ADMIN and 📡 TIKTOK controls plus the NET status chip.
-  The full control panel is always at `/admin/`.
+On a successful real TikTok connection, any running demo bots are removed
+automatically (an announcement says so). The server also blocks starting demo
+and simulator modes while a real connection or active real viewers are present.
+This is a simulated-viewer/real-viewer isolation rule, not proof of a live
+TikTok connection.
 
-When a real TikTok LIVE connects, any running demo bots are removed
-automatically (an announcement says so); real viewer data is never touched.
-
-## Android usage (Honor 8X and similar)
+## Android usage (device validation still required)
 
 1. Open the game URL in Chrome, tap ⛶ for fullscreen, then tap once anywhere
    to unlock audio (TAP ZA ZVUK).
@@ -125,3 +127,8 @@ automatically (an announcement says so); real viewer data is never touched.
    start/pause matches, edit gift mapping, replace portraits and set quality.
 4. Stream the screen to TikTok LIVE as usual. The game labels every simulated
    entity `[SIM]` — never claim real viewer activity from the simulator.
+
+The browser tests use headless Chromium and simulated viewers. They do **not**
+verify a physical Android device, its touch/thermal behavior, actual TikTok
+screen capture, or speaker/headphone output. Test those on the exact phone and
+browser before a stream.

@@ -14,14 +14,39 @@ const AVATAR_DIR = path.join(process.env.DATA_DIR || path.join(process.cwd(), 'd
 
 fs.mkdirSync(AVATAR_DIR, { recursive: true });
 
-/** Pick the best url out of a TikTok profilePicture structure. */
+/** Pick the best http(s) url out of legacy AND modern (proto v3) TikTok user payloads.
+ *  Based on the proven implementation from the working reference project. */
 export function extractAvatarUrl(user) {
   if (!user) return null;
-  const pp = user.profilePicture || user.avatarLarger || user.avatarThumb;
-  const urls = pp && (pp.urls || pp.url_list);
-  if (Array.isArray(urls) && urls.length > 0) return urls.find(Boolean) || null;
-  if (typeof pp === 'string') return pp;
-  return user.profilePictureUrl || user.avatar || null;
+  const u = user;
+  const good = (x) => typeof x === 'string' && /^https?:\/\//i.test(x) && !/\.heic(\?|$)/i.test(x);
+  // Modern proto v3 flat fields
+  if (good(u.profilePictureUrl)) return u.profilePictureUrl;
+  if (Array.isArray(u.profilePictureUrls)) {
+    const hit = u.profilePictureUrls.find(good);
+    if (hit) return hit;
+  }
+  // ImageModel structures (urlList) + legacy url arrays
+  const images = [
+    u.avatarLarger, u.avatarLarge, u.avatarMedium, u.avatarThumb, u.avatarJpg,
+    u.profilePicture, u.profilePictureMedium, u.profilePictureLarge,
+  ];
+  for (const img of images) {
+    if (typeof img === 'string' && good(img)) return img;
+    if (!img || typeof img !== 'object') continue;
+    for (const list of [img.urlList, img.urls, img.url_list, img.url]) {
+      if (Array.isArray(list)) {
+        const hit = list.find(good);
+        if (hit) return hit;
+      }
+    }
+    if (good(img.url)) return img.url;
+    // Proto v3 ImageModel also exposes uri/openWebUrl when urlList is empty.
+    if (good(img.uri)) return img.uri;
+    if (good(img.openWebUrl)) return img.openWebUrl;
+  }
+  if (good(u.avatar)) return u.avatar;
+  return null;
 }
 
 const pending = new Set();
@@ -42,8 +67,10 @@ export async function cacheAvatar(userId, url) {
     const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36' } });
     clearTimeout(timer);
     if (!res.ok) return null;
-    const type = (res.headers.get('content-type') || 'image/jpeg').split(';')[0];
-    const ext = { 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/jpeg': '.jpg' }[type] || '.jpg';
+    const type = (res.headers.get('content-type') || '').split(';')[0].toLowerCase();
+    const ext = { 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/jpeg': '.jpg' }[type];
+    // Never write an unknown/SVG payload under a JPEG extension.
+    if (!ext) return null;
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > 5 * 1024 * 1024) return null;
     const file = id + ext;

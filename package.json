@@ -31,6 +31,8 @@
     "tiktok-live-connector": "^2.6.0"
   },
   "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "playwright-core": "^1.66.1",
     "socket.io-client": "^4.8.4"
   }
 }

@@ -6,8 +6,9 @@ their real TikTok profile pictures become their characters, likes upgrade their
 weapons, gifts trigger spectacular special attacks, and actual damage dealt
 levels them up on a persistent POWER leaderboard.
 
-Built for **Android mobile browsers** (primary target: Honor 8X-class devices,
-stable 30 FPS with 60 FPS on stronger phones) and for streaming to TikTok LIVE.
+Designed for **Android mobile browsers** and for streaming to TikTok LIVE.
+Headless Chromium QA covers the layout and simulated combat; physical-device
+FPS, touch behavior, and speaker output still require on-device validation.
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -25,9 +26,9 @@ stable 30 FPS with 60 FPS on stronger phones) and for streaming to TikTok LIVE.
 
 | Requirement | Status |
 |---|---|
-| Real TikTok LIVE connection (username based) | ✅ `tiktok-live-connector` v2 on the backend |
-| Automatic viewer joining (MEMBER event) | ✅ no comment/button/gift required |
-| Real profile pictures, cached server-side | ✅ downloaded once, served from `/avatars/` |
+| Real TikTok LIVE connection (username based) | Implemented with `tiktok-live-connector` v2.6 on the backend; real LIVE verification is required on the operator host |
+| Automatic viewer joining | Implemented for MEMBER/CHAT plus like/gift/follow/share fallback events |
+| Real profile pictures, cached server-side | Implemented with `/avatars/` cache and a visible fallback if a CDN image fails |
 | Balanced alternating team assignment | ✅ fewer-players rule + alternating tie-break |
 | Duplicate viewer prevention | ✅ TikTok userId dedupe, rejoin keeps progression |
 | Team switch by comment (`SAICIC` / `VUČIĆ`) | ✅ diacritics/case tolerant, cooldown, strict matching |
@@ -40,17 +41,17 @@ stable 30 FPS with 60 FPS on stronger phones) and for streaming to TikTok LIVE.
 | 150+ viewers | ✅ stress-tested (see `docs/TESTING.md`) |
 | Android Chrome, Canvas rendering, quality auto-scaling | ✅ Phaser 3 Canvas mode + FPS monitor |
 | Mobile admin panel | ✅ `/admin` — connect, match control, config, portraits, simulator |
-| Fake-viewer simulator | ✅ clearly labelled `[SIM]`, never mixed with real events |
-| Free / open-source only | ✅ MIT + OFL assets, no paid services |
+| Fake-viewer simulator | ✅ clearly labelled `[SIM]`; mixing with real viewers is blocked |
+| Free / open-source only | ⚠️ application is open source; music/audio licences still require review |
 
 ---
 
 ## Quick start (local)
 
-Requirements: **Node.js 20+** (Node 22 recommended), npm.
+Requirements: **Node.js 22** and npm (the version used by the deployment files).
 
 ```bash
-npm install
+npm ci
 npm start
 ```
 
@@ -61,13 +62,15 @@ On the admin panel:
 
 1. Type your TikTok username (without `@`) and press **KONEKCIJA**.
    - Status shows the live connection state. If it fails, the panel shows
-     the exact reason (channel not LIVE / signing needs a free API key /
+     the exact reason (channel not LIVE / signing needs an API key /
      server network blocked) — use the **🩺 DIJAGNOSTIKA** button to test
      reachability of tiktok.com, eulerstream.com and the webcast API
      from the server.
-2. Go LIVE on TikTok. New viewers appear in the arena automatically.
+2. Go LIVE on TikTok. Actual join events create fighters in the arena; watch
+   **TOK DOGAĐAJA** in admin to confirm raw events, created players and teams.
    If the channel was offline, the server polls every 15 s and connects
-   the moment you go live (status: **ČEKAM LIVE**).
+   the moment you go live (status: **ČEKAM LIVE**). `connected` alone does not
+   prove that viewer events arrived.
 3. Use **START / PAUZA / RESTART** to control matches.
 4. Test everything without a live stream with the **SIMULATOR** card
    (simulated players are always labelled `[SIM]`), or simply tap the
@@ -79,7 +82,8 @@ On the admin panel:
 > connection itself runs on the server — the browser only shows the arena.
 
 Open the game on the phone you stream from, tap the ⛶ button for fullscreen,
-and keep the page open. Everything else happens automatically.
+and keep the page open. Everything else happens automatically. For clean
+LIVE capture, hide the on-page operator controls with **`?stream=1`**.
 
 ## Demo mode (fake viewers, no TikTok)
 
@@ -131,8 +135,8 @@ The admin panel writes overrides to `data/config.json` (survives restarts).
 - **perf.quality** — `auto` (FPS-driven), `low`, `high`
 
 Environment variables (see `.env.example`): `PORT`, `ADMIN_PIN`,
-`TIKTOK_USERNAME`, `API_KEY` (free Euler Stream key — only needed if TikTok
-signing is blocked in your region), `SIM_AUTO`, `SIM_VIEWERS`, `DATA_DIR`.
+`TIKTOK_USERNAME`, `API_KEY` (optional Euler Stream signing key; review the
+service's current terms), `SIM_AUTO`, `SIM_VIEWERS`, `DATA_DIR`.
 
 ---
 
@@ -157,7 +161,7 @@ public/
   js/fx.js                 pooled bullets/explosions/special FX
   js/textures.js           runtime-generated textures
   admin/index.html         mobile admin panel
-  assets/                  background + commander emblems (original art)
+  assets/                  background, portraits and licensed audio assets
   vendor/                  phaser.min.js, socket.io.min.js (bundled)
   fonts/                   Russo One (OFL licence)
 test/                      unit + engine + e2e test suite (node --test)
@@ -172,25 +176,27 @@ docs/                      TESTING.md, DEPLOYMENT.md, TROUBLESHOOTING.md
 1. The **backend** loads `tiktok-live-connector` and connects to
    `TikTokLiveConnection(uniqueId)` — username based, no login required.
 2. It subscribes to `MEMBER`, `CHAT`, `LIKE`, `GIFT`, `ROOM_USER`,
-   `FOLLOW`, `SHARE` and `STREAM_END` events and normalizes them
-   (gift streaks via `repeatEnd`, like batches via `likeCount`).
+   `FOLLOW`, `SHARE`, `SOCIAL` and `STREAM_END` events and normalizes them
+   (gift streaks via `repeatEnd`, like batches via `likeCount`). The admin
+   diagnostics record raw/decoded transport metadata and viewer events.
 3. A **bounded event queue** feeds the game simulation (protects against floods).
+   Real joins immediately broadcast `pjoin`, leaderboard and snapshot updates.
 4. The browser receives only sanitized game events over Socket.IO
    (`init`, 10 Hz snapshots, batched game events) — TikTok internals and
    secrets never reach the client.
 5. Profile pictures are downloaded once by the backend and served from
-   `/avatars/<userId>.jpg` with long cache headers.
+   `/avatars/<userId>.<ext>` with long cache headers when the CDN allows it.
 
-The connector's WebSocket signing uses the free Euler Stream service. If TikTok
-or Euler rate-limits you, create a **free** API key at eulerstream.com and set
-`API_KEY=` in `.env`. See `docs/TROUBLESHOOTING.md`.
+The connector can use an optional Euler Stream signing API key. Review the
+service's current terms and pricing; if a key is required, set `API_KEY=` in
+`.env`. See `docs/TROUBLESHOOTING.md`.
 
 ---
 
 ## Testing
 
 ```bash
-npm test          # unit + engine + e2e (24 tests)
+npm test          # unit + engine + e2e (48 tests)
 npm run stress    # 150+ viewer load test of the simulation
 ```
 
@@ -210,7 +216,7 @@ TikTok connectivity** — verify with a real LIVE session (see TESTING.md §3).
 npm run zip       # builds dist/saicic-vs-vucic.zip (source + assets + docs)
 ```
 
-Deployment options (free tiers) and a VPS guide: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+Deployment options and a VPS guide: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 Troubleshooting: [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
 
 ---
@@ -221,13 +227,19 @@ Troubleshooting: [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
 - [`phaser`](https://github.com/phaserjs/phaser) — MIT, bundled `vendor/phaser.min.js`.
 - [`socket.io`](https://github.com/socketio/socket.io) — MIT, bundled `vendor/socket.io.min.js`.
 - Russo One font — SIL Open Font License (bundled woff2).
-- Audio (licence texts in `public/assets/licenses/`):
-  - *War Drum March* — original procedural composition generated for this
-    project (numpy/soundfile, no third-party samples), CC0
-  - *Scifi City ambient loop* — TinyWorlds, OpenGameArt, CC0 (crowd ambience)
-  - *Casino Audio* & *Interface Sounds* — Kenney.nl, CC0 (sound effects)
-- Background arena + commander emblems — original AI-generated artwork created for this project, MIT, no real persons depicted.
-- Reference projects studied (not copied): TikTok-Chat-Reader, TikTokLive (python), k0d1r/, ymetdev/, obulut05/, northoniserhardt/ live-game repos, KayKit assets (not used — all visuals are generated at runtime).
+- Audio — supplied files and their licence texts are in `public/assets/licenses/`.
+  Verify the source provenance and licence of every audio file before public
+  distribution; a CC0 label in this repository alone is not independent proof.
+- Background, commander emblems, and portraits — supplied project artwork.
+  `scripts/enhance-portraits.py` only creates derivative JPG/WebP files; it does
+  not change the originals. Verify portrait/artwork rights and attribution
+  before public distribution. No endorsement by any depicted public figure is
+  implied.
+- Reference projects studied (not copied): TikTok-Chat-Reader, TikTokLive
+  (python), k0d1r/, ymetdev/, obulut05/, northoniserhardt/ live-game repos.
+  Runtime visuals use generated textures plus the supplied local assets.
 
-This project: MIT licence. Game concept recreated generically — no branding,
-photographs or likeness of any real person is used or endorsed.
+This project includes third-party assets and dependencies under their own
+licences. The TikTok connector is AGPL-3.0; review the resulting distribution
+licence before redistribution. Portraits, branding, and artwork require a
+separate rights check.

@@ -14,8 +14,9 @@ The username is valid but not streaming right now. The server polls every
 and watch the status flip to `connected`.
 
 **"SignError" / signing blocked**
-TikTok request signing goes through Euler Stream. Get a free API key at
-eulerstream.com, put `API_KEY=...` in `.env` and restart the server.
+The connector may require an Euler Stream API key. Review the service's current
+terms and pricing, configure `API_KEY=...` in `.env` if required, and restart
+the server. The application does not guarantee a free signing endpoint.
 
 **DIJAGNOSTIKA shows ❌ for everything**
 The machine running the server cannot reach TikTok at all:
@@ -25,10 +26,15 @@ The machine running the server cannot reach TikTok at all:
 - Locally: check your internet, VPN or antivirus firewall.
 
 **Members/likes/gifts not arriving**
-- Confirm the admin panel status is `connected` and the LIVE is running.
-- TikTok delivers `MEMBER` events only for viewers that "join" the live —
-  viewers already watching before the game connected will appear when they
-  interact (like/comment/gift).
+- Confirm the admin panel status is `connected` and the LIVE is running, then
+  check **TOK DOGAĐAJA**: `connected` with raw/decoded counters at zero means
+  no TikTok message reached the server; it is not a player-creation success.
+- The server creates fighters from actual `member`, `chat`, `like`, `gift` and
+  social payloads. It does **not** fabricate a list of viewers who were already
+  watching before connection. Pre-existing viewers are added only when a real
+  event supplies their identity.
+- TikTok delivers `MEMBER` events only for viewers that "join" the live;
+  comments/likes/gifts are fallback identity signals, not required for a join.
 - Likes can arrive as batches (`likeCount` > 1) — this is normal and handled.
 - Some regions require the streamer to enable third-party LIVE tools.
 
@@ -108,7 +114,8 @@ large after many shows, delete old files — players re-download on demand.
 
 ## Still stuck?
 
-Run `npm test` (all 24 tests must pass) and `npm run stress` — if those pass
-on your machine, the engine is healthy and the issue is connectivity/config.
+Run `npm test` (the current suite has 48 tests) and `npm run stress` — if those
+pass on your machine, the engine is healthy and the issue is connectivity/config.
 Check the server console; every TikTok state change and every ingest error is
-logged.
+logged. Mocked connector tests and simulated-viewer stress runs do not prove
+real TikTok connectivity or physical-device audio/video behavior.

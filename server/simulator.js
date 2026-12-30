@@ -52,6 +52,9 @@ export class Simulator {
   start(overrides = {}) {
     Object.assign(this.params, overrides || {});
     if (this.running) return;
+    const hasRealConnection = this.game.tiktok?.state === 'connected';
+    const hasActiveRealPlayers = [...this.game.players.values()].some((p) => p.active && !p.sim);
+    if (hasRealConnection || hasActiveRealPlayers) return false;
     this.running = true;
     const game = this.game;
     // Pre-spawn initial viewers quickly
@@ -70,9 +73,7 @@ export class Simulator {
   /** Remove all [SIM] fighters (used when DEMO is turned off or real LIVE starts).
    *  Real TikTok viewers are never touched. */
   clearPlayers() {
-    for (const p of [...this.game.players.values()]) {
-      if (p.sim) this.game.removePlayer(p.userId);
-    }
+    this.game.removeSimulatedState();
     this.simUsers.clear();
   }
 

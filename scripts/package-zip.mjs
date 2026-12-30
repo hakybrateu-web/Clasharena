@@ -33,6 +33,9 @@ const include = [
   'test',
   'scripts',
   'docs',
+  'render.yaml',
+  'Dockerfile',
+  '.dockerignore',
 ];
 
 const missing = include.filter((p) => !fs.existsSync(path.join(ROOT, p)));
@@ -43,11 +46,11 @@ if (missing.length) {
 
 try {
   execSync(`zip -r -q "${OUT}" ${include.join(' ')} -x "public/uploads/*"`, { cwd: ROOT, stdio: 'inherit' });
-} catch {
-  // fallback: use node's zip via tar if `zip` binary is unavailable
-  console.error('zip binary not found - trying bsdtar/tar fallback');
-  execSync(`tar -acf "${OUT.replace(/\.zip$/, '.tar.gz')}" ${include.join(' ')} -X .gitignore`, { cwd: ROOT, stdio: 'inherit' });
-  process.exit(0);
+} catch (err) {
+  // Never silently deliver a tar file while claiming to have made a ZIP.
+  console.error(`ZIP creation failed: ${err.message}`);
+  console.error('Install the zip utility (or run this script on a host that provides it).');
+  process.exit(1);
 }
 
 const size = (fs.statSync(OUT).size / 1048576).toFixed(2);

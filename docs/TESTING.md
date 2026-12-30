@@ -1,4 +1,4 @@
-# Testing guide — SAICIC VS VUČIĆ
+# Testing guide — CLASHARENA
 
 ## 1. Automated test suite
 
@@ -6,98 +6,170 @@
 npm test
 ```
 
-Runs 24 tests with the Node.js built-in test runner:
+The current suite uses the Node.js built-in test runner and contains **48 tests**:
 
-| File | What it covers |
-|---|---|
-| `test/unit.test.mjs` | keyword matching (diacritics, strictness), like thresholds, gift streak normalization, gift→tier resolution, damage→level mapping, weapon tier rules |
-| `test/engine.test.mjs` | alternating team assignment, duplicate joins, team switching + cooldown, like upgrades per player, gift streak buffering (no double awards), stale streak flush, special attacks trigger, combat damage/kills/respawns, damage→level→size progression, match machine (results → next match), specials deal damage, max players, autoJoin toggle, player removal, event-queue overflow |
-| `test/e2e.test.mjs` | boots the real HTTP+Socket.IO server: login/PIN, admin REST auth, config read/write, simulator via socket commands, snapshots at 10 Hz, joins/shots/damage/leaderboard on the wire, match admin commands, portrait upload + serving, progression persistence across a full server restart |
+| File | Tests | What it covers |
+|---|---:|---|
+| `test/contract.test.mjs` | 10 | Server event/client handler contract, snapshot fields, bundled libraries, audio/assets, routes, portraits, stream-view gating, idle UI and config knobs |
+| `test/e2e.test.mjs` | 2 | Real HTTP + Socket.IO server, admin REST auth, simulator commands, snapshots/events, portrait upload/serving, and progression persistence across a restart |
+| `test/engine.test.mjs` | 20 | Team assignment/dedupe, partial identities, out-of-order real events, social events, likes/gifts, deterministic projectile combat, kill/death/respawn, restored/offline roster handling, match state, specials and queue limits |
+| `test/tiktok.test.mjs` | 9 | **Mocked connector transport only**: legacy/proto-v3 identity normalization, gift normalization, dedupe, reconnect/teardown behavior, automatic joins, exact combo awards, transport diagnostics and immediate/full-batch broadcast regressions |
+| `test/unit.test.mjs` | 7 | Text/keyword matching, like thresholds, gift streak normalization, gift-to-tier resolution, damage levels and weapon tiers |
 
-## 2. Load test
+The TikTok tests do **not** open a real TikTok connection. They use a fake
+connector and must not be reported as LIVE verification.
+
+## 2. Load test (simulated viewers)
 
 ```bash
 npm run stress                          # 150 viewers / 20 s
 node scripts/stress.mjs --viewers 250 --seconds 30
 ```
 
-Reports tick interval vs. target, tick work time, memory, damage/KOs,
-level + weapon tier distribution and events dropped.
-**Acceptance:** tick interval avg ≤ 150 ms (at 100 ms target), tick work
-avg < 25 ms, zero critical drops. Verified result with 180 players:
-tick work 0.5 ms avg / 0.8 ms p95, 12 MB heap — PASS.
+The report includes tick interval, tick work, heap, damage/KOs, progression and
+dropped events. Acceptance is tick interval average ≤ 150 ms at a 100 ms target,
+tick work average < 25 ms, and zero critical queue drops.
 
-## 3. Real TikTok LIVE verification (manual, required once)
+Latest run (`--viewers 150 --seconds 20`): **PASS**, 180 simulated fighters,
+red/blue split 90/90, 272/257 KOs, 53,082 damage, 9,185 likes, 38 buffered
+gifts, 100.1 ms average / 101.0 ms p95 tick interval, 0.82 ms average / 2.28 ms
+p95 tick work, 7.5 MB heap, **0 dropped events**. This is a server simulation,
+not a physical-phone load test or real TikTok verification.
 
-The simulator cannot prove TikTok connectivity. Do this once before a real show:
+## 3. Real TikTok LIVE verification (manual, required on the operator host)
 
-1. `npm start`, open `/admin`, enter PIN.
-2. Type a TikTok username that is currently LIVE (yours or a friend's) → **KONEKCIJA**.
-   - Status must show `connected` and room id in the log.
-3. Open the game page (`/`) on a phone/second window.
-4. From another TikTok account (or ask viewers to):
-   - **join the LIVE** → a new fighter appears within ~2 s, correct team, real avatar;
-   - **re-enter** the stream → no duplicate player, same team;
-   - **comment** `SAICIC` or `VUČIĆ` → character switches sides with animation;
-   - **like** the stream (tap ❤) → after 100 likes the weapon-upgrade banner shows;
-   - **send a Rose / Finger Heart / Money Gun / Universe** → weapon tiers,
-     gift announcement and (for bigger gifts) special attacks fire.
-5. If any step fails, see `docs/TROUBLESHOOTING.md`.
+The simulator and mocked connector cannot prove TikTok connectivity. Before a
+real show, run the server on a host with outbound access and do this once:
 
-## 4. Browser / Android manual checks
+1. Start the server, open `/admin/`, and log in with the admin PIN for admin
+   operations. Enter a TikTok username that is currently LIVE and press
+   **KONEKCIJA**.
+2. Confirm the status becomes `connected` and a room ID is reported. If the
+   channel is offline, the server polls every 15 seconds; this is a waiting
+   state, not a successful LIVE connection. Then open **TOK DOGAĐAJA** in the
+   admin panel: `connected` alone is not enough. Require nonzero raw WebSocket
+   and decoded-message counters, followed by viewer/join events and created
+   players. The panel also shows the last raw event, last join, duplicate and
+   ignored counts, real team counts, and the browser's Socket.IO state.
+   `roomUser` contributor metadata is reported as metadata only; it is not a
+   fabricated pre-existing viewer snapshot.
+3. Open the game on a phone or second window. From another TikTok account (or
+   with willing viewers), verify:
+   - joining the LIVE creates one fighter with the correct team and avatar;
+   - re-entering does not create a duplicate;
+   - a chat containing `SAICIC` or `VUČIĆ` switches teams without losing damage;
+   - likes arrive in batches and the configured threshold upgrades the weapon;
+   - gifts produce the expected weapon tier/announcement and, for mapped gifts,
+     special attacks and gift streaks;
+   - follow/share events do not throw or create duplicate fighters.
+4. Inspect the server log and admin diagnostics for TLS, signing, room and event
+   errors. If any step fails, use `docs/TROUBLESHOOTING.md`.
+
+### Real-LIVE Tests A–J
+
+These are acceptance stages for a real LIVE, not claims that the mocked tests
+passed them. A stage is marked **mocked only** when the automated regression
+passed but no real TikTok payload was observed.
+
+| Test | Pipeline stage | Status in this workspace |
+|---|---|---|
+| A | Username → room ID → TikTok WebSocket `connected` | **Blocked**: TLS room-ID retrieval failed with `ECONNRESET`-class errors; no room ID |
+| B | Raw WebSocket frames → decoded connector messages | **Not verified**: 0 raw frames and 0 decoded messages in the attempt |
+| C | `member`/join → normalized event → fighter creation | **Mocked only**; real join not observed |
+| D | Stable TikTok IDs, aliases, dedupe and smaller-team assignment | **Mocked/unit only**; real dedupe not observed |
+| E | Comments, team-switch keywords and preserved progression | **Mocked/unit only**; real comments not observed |
+| F | Likes, room-like totals and weapon thresholds | **Mocked/unit only**; real likes not observed |
+| G | Gifts, combo repeat counts, streaks and rewards | **Mocked/unit only**; real gifts/streaks not observed |
+| H | `roomUser` stats, follow/share and pre-existing viewers | **Not verified**; no viewer snapshot was invented |
+| I | Server events/snapshots → Socket.IO → Phaser, leaderboard and counters | **Simulated browser passed**; real TikTok-to-browser path not observed |
+| J | Continuous real-LIVE soak and physical Android validation | **Not run** |
+
+**Verification status for this workspace:** on 2026-12-30 a real username-only
+connection to `@lady24.05` was attempted without an API key using connector
+2.6.0. Every room-ID source failed during secure TLS establishment with
+`ECONNRESET`-class errors. The attempt produced no room ID, no WebSocket data,
+no decoded viewer event and no real player. The connector remains mocked-tested
+only in this environment; run A–J on an operator host with outbound access.
+
+## 4. Browser QA and physical-device checklist
+
+```bash
+node scripts/browser-test.mjs
+```
+
+The browser script starts an isolated server and uses **headless Chromium with
+30 simulated viewers**. It checks canvas/scene startup, server combat, avatar
+sizing, match status, responsive layouts at 320×568, 360×640, 390×844 and
+412×915, dialog/fullscreen controls, WebAudio unlocking and toggles, demo
+start/stop, admin audio saving, the new real/SIM diagnostics panel and runtime
+errors. It is not a real TikTok test or a physical-device FPS/audio claim.
+
+Latest browser run: **all 31 checks passed**, approximately 41 FPS in headless
+Chromium, WebAudio `running`, 14 loaded buffers, and one music loop without
+duplication. Screenshots are in `docs/screenshots/`.
+
+Manual checks still required on the exact Android phone/browser:
 
 | Check | How | Expected |
 |---|---|---|
-| Canvas fallback | open `/` in Chrome with WebGL blocked (chrome://flags → disable WebGL) | game still renders (Phaser CANVAS mode is default) |
-| Fullscreen | tap ⛶ on Android | immersive 9:16, no browser bars |
-| Portrait fit | rotate device | Phaser Scale.FIT letterboxes |
-| Quality auto-scaling | watch for "PERFORMANS MOD" banner | appears after sustained < 25 FPS; names of small players hide, glows off |
-| 150 players | run the simulator with 150 viewers and open `/` | UI stays responsive; snapshot interpolation keeps motion smooth |
-| Avatars cached | DevTools → Network | each avatar loads once from `/avatars/...`, then memory cache |
+| Canvas fallback | Open `/` in Chrome with WebGL blocked | Game still renders in Phaser CANVAS mode |
+| Fullscreen/touch | Tap ⛶ and use the dock on Android | Immersive layout; controls remain usable |
+| Portrait fit | Rotate the device | Phaser Scale.FIT letterboxes without clipping |
+| Quality scaling | Watch sustained low FPS | Low-quality mode reduces effects without breaking the HUD |
+| Simulated load | Run the simulator with 150 viewers and open `/` | UI remains responsive; this is not a device benchmark |
+| Audio output | Tap once, then test music and SFX on the phone | Audible output through the actual speaker/headphones |
+| TikTok capture | Stream the phone screen to TikTok LIVE | No operator controls in `?stream=1`; real viewers appear |
 
 ## 5. Simulator safety rules
 
-- Every simulated player is created with `sim: true` and nickname suffix `[SIM]`.
+- Every simulated player is created with `sim: true` and a `[SIM]` suffix.
 - The in-game viewer line shows `🤖 SIM AKTIVAN` while the simulator runs.
-- Simulated gift announcements include `[SIM]` in the banner text.
-- Simulator events never touch the TikTok connection stats (diamonds/likes counters on the admin panel show **real** traffic only).
+- Simulated gift announcements include `[SIM]`.
+- Simulator events do not increment real TikTok room statistics.
+- Admin pipeline counters separate real joins/players from `sim` counters;
+  simulated viewers are never presented as real TikTok evidence.
+- Demo/simulator modes are blocked while a real connection or active real
+  viewers are present; a successful real connection removes simulator players.
 
-## 6. ZIP completeness
+## 6. ZIP completeness and clean startup
 
 ```bash
 npm run zip
+unzip -t dist/saicic-vs-vucic.zip
 ```
 
-Verify the archive contains: all `server/`, `public/` (including vendor libs,
-fonts and assets), `config/`, `test/`, `scripts/`, `docs/`, `package.json`,
-`package-lock.json`, `.env.example`, README. It must **not** contain
-`node_modules`, `data/`, `dist/` or uploaded portraits (`public/uploads`).
+The archive contains `server/`, `public/` (vendor libraries, fonts, original and
+enhanced portraits, audio and licences), `config/`, `test/`, `scripts/`, `docs/`,
+`package.json`, `package-lock.json`, `.env.example`, `README.md`, `render.yaml`,
+`Dockerfile` and `.dockerignore`. It must **not** contain `node_modules`, `data/`,
+`dist/`, `.env`, `google_drive/`, `hakedrivinglicense/`, or uploaded portraits
+(`public/uploads`).
 
-## 7. Test report — v2.6 production pass (2026-12-30)
+Clean verification performed on 2026-12-30: the updated ZIP passed `unzip -t`,
+was extracted to `/tmp/clasharena-clean-check`, installed with
+`npm ci --omit=dev` (142 packages), and booted on isolated port `38575`.
+Game, admin, feed, original/enhanced portraits, audio, fonts, authenticated
+config and the new diagnostics endpoint returned HTTP 200; the PIN was not
+exposed and the admin pipeline panel was present. The test server was stopped
+afterward.
 
-**Automated suite:** `npm test` → **34/34 PASS**
-(unit 7 · engine 15 · e2e 2 · contract 10, includes the new contract tests for
-real commander portraits, stream/admin view gating, idle attract mode,
-initials avatar fallback, plain-HTTP fallback routes and notification strings).
+## 7. Verification report — 2026-12-30
 
-**Stress test (server-side):** `node scripts/stress.mjs --viewers 150`
-(150 simulated viewers, 100 ms tick) — tick timing stable, bounded event
-queue, no errors. A **30-minute continuous soak** with 150 simulated viewers
-(`node scripts/stress.mjs --viewers 150 --seconds 1800`) runs as part of the
-release process; results are appended to this section on completion.
+- `npm test`: **48/48 passed** (TAP duration approximately 45 s).
+- Stress simulation: **PASS** with the current metrics in section 2 (180
+  simulated fighters, 0 dropped events).
+- Headless browser QA: **31/31 checks passed** with simulated viewers, including
+  the admin diagnostics panel.
+- Clean ZIP extraction/install/startup, diagnostics and asset HTTP checks:
+  **passed for the updated archive**.
+- Real TikTok connection: **not verified**; the attempted sandbox connection
+  failed at TLS room-ID retrieval with zero raw/decoded viewer events.
+- Real-LIVE Tests A–J: see the stage table above; only mocked/simulated stages
+  have automated evidence.
+- A 30-minute continuous soak was **not run** in this session.
+- Physical Android touch, thermal/FPS, screen-capture and speaker/headphone
+  validation were **not performed**.
 
-**Android Chrome (Honor 8X target):** canvas renderer, adaptive quality
-(FPS monitor auto-drops glows/particles in low mode), pooled FX, polling-first
-socket with plain-HTTP fallback. Sound requires one tap (platform rule).
-
-**Live verification performed in this session:**
-- portraits served 200 (saicic-original.jpg 100 KB, vucic-original.jpg 37 KB)
-- socket polling events flowing (281 events / 4 s), HTTP feed returns snapshots
-- demo start/stop over plain HTTP (`POST /api/admin`) verified
-- war music + all audio assets served (200)
-
-**Important honesty note:** all automated and soak tests use **simulated
-viewers marked `[SIM]`**. Real TikTok connectivity (MEMBER/LIKE/GIFT events
-from a live stream) must be verified on the operator's host with a real
-TikTok LIVE — the sandbox/CI cannot reach TikTok services. The connector and
-diagnostics are wired and report their true state; nothing is faked.
+All automated combat, connector and browser results above use simulated viewers
+or mocked transports unless explicitly stated otherwise. They are not evidence
+of real TikTok events or physical-device behavior.

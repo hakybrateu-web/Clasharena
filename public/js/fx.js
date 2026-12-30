@@ -7,7 +7,7 @@
 import {
   makeCircle, makeRing, makeGlow, makeBullet, makeMissile, makeMeteor,
   makeBolt, makeTornado, makeLotus, makeShieldBubble, makeStar,
-} from './textures.js?v=28';
+} from './textures.js?v=30';
 
 const TEAM_COLORS = { red: 0xff3b4e, blue: 0x2f7bff };
 
@@ -107,10 +107,14 @@ export class FxLayer {
       duration: dur,
       onComplete: () => {
         b.setActive(false).setVisible(false).setPosition(-9999, -9999);
-        if (ev.a) this.explosion(ev.x2, ev.y2, 34, team, 0.7);
-        else this.impactSpark(ev.x2, ev.y2, team);
       },
     });
+  }
+
+  impact(ev) {
+    const team = ev.team || 'red';
+    if (ev.aoe) this.explosion(ev.x, ev.y, 42, team, 0.8);
+    else this.impactSpark(ev.x, ev.y, team);
   }
 
   impactSpark(x, y, team) {

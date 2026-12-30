@@ -39,10 +39,11 @@ export function matchTeamKeyword(comment, keywords) {
 }
 
 export class Player {
-  constructor({ userId, uniqueId, nickname, team, sim = false }) {
+  constructor({ userId, uniqueId, nickname, team, sim = false, secUid = '' }) {
     this.id = NEXT_ID++;              // short numeric id used in snapshots
     this.userId = String(userId);     // stable TikTok user id (dedupe key)
     this.uniqueId = uniqueId;
+    this.secUid = secUid || '';
     this.nickname = nickname || uniqueId;
     this.team = team;                 // 'red' | 'blue'
     this.sim = sim;                   // true => created by the simulator
@@ -54,7 +55,8 @@ export class Player {
     // progression (persists across matches within a session)
     this.damageTotal = 0;             // cumulative damage dealt (all matches)
     this.damageMatch = 0;             // damage dealt this match
-    this.kills = 0;                   // eliminations
+    this.kills = 0;                   // eliminations scored
+    this.deaths = 0;                  // eliminations suffered
     this.level = 1;
     this.likeTier = 0;                // weapon tier earned through likes
     this.giftTier = 0;                // weapon tier earned through gifts
@@ -75,9 +77,11 @@ export class Player {
     this.respawnAt = 0;
     this.alive = true;
     this.shieldUntil = 0;
+    this.invulnerableUntil = 0; // short spawn protection after joining/respawning
     this.rateBoostUntil = 0;
     this.rateBoostMult = 1;
     this.active = false;              // in the current match (respawned/joined)
+    this.restored = false;            // persisted roster entry awaiting a real event
     this.lastSwitchAt = 0;
     this.joinedAt = Date.now();
   }
@@ -118,15 +122,18 @@ export function normalizeGiftEvent(data) {
     ext.gift_name ||
     ext.name ||
     (data.giftId != null ? `gift_${data.giftId}` : 'gift');
-  const diamonds = Number(
-    data.diamondCount ?? gift.diamond_count ?? ext.diamond_count ?? ext.diamondCount ?? 0
+  const rawDiamonds = Number(
+    data.diamondCount ?? gift.diamondCount ?? gift.diamond_count ?? ext.diamond_count ?? ext.diamondCount ?? 0
   );
-  const giftType = Number(data.giftType ?? gift.gift_type ?? gift.type ?? 0);
+  const diamonds = Number.isFinite(rawDiamonds) && rawDiamonds >= 0 ? rawDiamonds : 0;
+  const giftType = Number(data.giftType ?? gift.gift_type ?? gift.type ?? 0) || 0;
   // giftType 1 = streakable repeatable gift
   const streakable = giftType === 1;
-  const repeatEnd = data.repeatEnd ?? gift.repeat_end ?? true;
-  const count = Math.max(1, Number(data.repeatCount ?? gift.repeat_count ?? 1));
-  return { name: String(name), diamonds, count, streakable, finished: !streakable || !!repeatEnd };
+  const rawRepeatEnd = data.repeatEnd ?? gift.repeat_end ?? true;
+  const repeatEnd = rawRepeatEnd === true || rawRepeatEnd === 1 || rawRepeatEnd === '1' || rawRepeatEnd === 'true';
+  const rawCount = Number(data.repeatCount ?? gift.repeat_count ?? 1);
+  const count = Number.isFinite(rawCount) ? Math.max(1, rawCount) : 1;
+  return { name: String(name), diamonds, count, giftType, streakable, finished: !streakable || repeatEnd };
 }
 
 /** Pick the weapon tier + special attack for a gift. */

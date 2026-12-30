@@ -5,20 +5,20 @@ prikazuje arenu, pa **server mora da ima slobodan pristup internetu** ka:
 
 - `https://www.tiktok.com/` (pronalaženje Room ID iz username-a)
 - `https://webcast.tiktok.com/` (LIVE soba, poruke, lajkovi, pokloni)
-- `https://eulerstream.com/` (besplatno potpisivanje WebSocket konekcije)
+- `https://eulerstream.com/` / `https://api.eulerstream.com/` — opcionalno,
+  ako konektor ili operatorov nalog zahteva potpisivanje
 
 Ako server ne može da dopre do ova tri domena, u igri se prikazuje:
 **„Server ne može da priđe TikTok servisima (firewall/VPN/internet).“**
 
-⚠️ **Arena LIVE preview (sandbox) ima ograničen izlazni internet** — dozvoljeni su
-samo GitHub i npm registry, a TikTok i Euler Stream su blokirani na nivou mreže
-(TLS handshake se prekida sa `ECONNRESET`). Zato se iz preview-a **ne može**
-povezati na TikTok LIVE, bez obzira na kod. Rešenje je pokrenuti isti repo negde
-gde internet nije ograničen.
+⚠️ **Arena LIVE preview (sandbox) ima ograničen izlazni internet.** Pokušaj
+konekcije 2026-12-30 prekineo se tokom TLS handshake-a (`ECONNRESET` klase
+greške) pri dobijanju Room ID-a. To nije dokaz da je TikTok LIVE konekcija
+radna; za stvarnu proveru pokreni server na hostu sa nesmetanim izlazom.
 
 ---
 
-## Opcija 1 — Render.com (besplatno, preporučeno za LIVE)
+## Opcija 1 — Render.com (proveri aktuelne uslove i cenu)
 
 1. Pushuj ovaj repozitorijum na svoj GitHub (već je na `hakybrateu-web/Clasharena`).
 2. Otvori <https://dashboard.render.com/> → **New + → Web Service** → poveži repo.
@@ -28,26 +28,27 @@ gde internet nije ograničen.
 3. Po želji dodaj env promenljive:
    - `ADMIN_PIN` — PIN za `/admin/` (podrazumevano `1234`)
    - `TIKTOK_USERNAME` — tvoj TikTok username (bez `@`), auto-konekcija pri startu
-   - `API_KEY` — **besplatan** ključ sa <https://www.eulerstream.com> (potreban samo
-     ako TikTok blokira anonimno potpisivanje u tvojoj zemlji)
+   - `API_KEY` — opcionalan ključ sa <https://www.eulerstream.com>; proveri
+     aktuelne uslove i cenu pre korišćenja
 4. Sačekaj da se servis pokrene (2–3 min), otvori `https://tvoj-servis.onrender.com/`.
-5. Ukucaj TikTok username u polje **POVEZI TIKTOK LIVE** → **SPOJI SE** (ili Enter).
-6. Pokreni LIVE na TikTok-u. Čim strim krene, gledaoci automatski ulaze u arenu.
+5. Ukucaj TikTok username u polje **KONEKCIJA** (bez `@`).
+6. Pokreni LIVE na TikTok-u i prati status; ako kanal nije LIVE, server proverava
+   ponovo svakih 15 sekundi.
 
-> Na besplatnom Render planu servis zaspi posle 15 min neaktivnosti; kada se
-> probudi, username iz `data/tiktok-username.json` se automatski ponovo povezuje.
+> Sleep/persistent-disk behavior depends on the selected Render plan and region.
+> Verify that `data/` is persistent if progression must survive redeploys.
 
 ## Opcija 2 — sopstveni PC / laptop (najbolji latency za strim)
 
 ```bash
-npm install
+npm ci
 npm start
 ```
 
 Otvori `http://localhost:3000/` na telefonu/PC-ju koji koristiš za strim i ukucaj
 username. Ako si na istom Wi-Fi-ju, telefon može otvoriti `http://<IP-tvog-PC-a>:3000/`.
 
-## Opcija 3 — VPS (Oracle / Google Cloud free tier)
+## Opcija 3 — sopstveni VPS
 
 ```bash
 npm ci
@@ -66,15 +67,23 @@ U igri klikni **🎯 ADMIN** → **🩺 DIJAGNOSTIKA**, ili direktno:
 node -e "import('./server/tiktok.js').then(async ({TikTokManager})=>console.log(await new TikTokManager().diagnose()))"
 ```
 
+Ispod statusa, kartica **TOK DOGAĐAJA** pokazuje raw WebSocket poruke,
+dekodirane poruke, viewer/join događaje, kreirane igrače, duplikate,
+ignorisane događaje, realne timove i Browser Socket.IO status. Ako piše
+`connected` ali su raw/decoded brojači nula, veza nije dokaz da gledaoci
+dolaze; proveri TLS/room-ID grešku. `roomUser` contributor zapisi nisu
+automatski snapshot postojećih gledaoca.
+
 | Rezultat | Uzrok / rešenje |
 |---|---|
 | `tiktok.com` ❌ `ECONNRESET` | Server/hosting blokira TikTok (Arena sandbox, firewall, VPN) — prebaci server na Render/PC/VPS |
-| `eulerstream.com` ❌ | Potreban besplatan `API_KEY` u `.env` ili blokirana mreža |
+| `eulerstream.com` ❌ | Optional signing endpoint is unreachable; check the network and whether your connector configuration requires a key |
 | Sve ✅, ali piše „kanal nije LIVE“ | Kanal zaista nije LIVE ili pogrešan username; server proverava svakih 15s |
-| Sve ✅, `SignError` / `403` | Registruj besplatan ključ na eulerstream.com, dodaj `API_KEY=` u `.env` i restartuj |
+| Sve ✅, `SignError` / `403` | Proveri aktuelne uslove Euler Stream-a i, ako je potrebno, dodaj `API_KEY=` u `.env` i restartuj |
 
 ## Provera da li je mreža uopšte PROBLEM
 
-Ako `diagnose()` prikaže tri zelena ✅, mreža je OK i konekcija će uspeti čim
-počneš LIVE strim. Ako je makar jedno ❌ sa `ECONNRESET`, problem je isključivo
-mreža servera — kod igre radi.
+`diagnose()` proverava samo HTTP reachability. Zeleni rezultat **ne garantuje**
+uspešnu TikTok WebSocket konekciju, ispravne payload-e ni stvarne događaje.
+Za završnu proveru pokreni MANUAL LIVE test iz `docs/TESTING.md` na operatorovom
+hostu; mocked tests i simulator nisu zamena za taj test.

@@ -166,37 +166,44 @@ export function makeStar(scene, key, size, color) {
 
 export function makeTornado(scene, key) {
   if (scene.textures.exists(key)) return key;
-  const g = scene.make.graphics({ x: 0, y: 0, add: false });
+  const canvas = scene.textures.createCanvas(key, 120, 190);
+  const ctx = canvas.getContext();
+  ctx.clearRect(0, 0, 120, 190);
   for (let i = 0; i < 6; i++) {
     const y = 20 + i * 26;
     const w = 90 - i * 13;
-    g.lineStyle(7, 0xbfeaff, 0.14 + i * 0.13);
-    g.beginPath();
-    g.ellipse(60, y, w / 2, 12, 0, 0, Math.PI * 2);
-    g.strokePath();
+    ctx.strokeStyle = `rgba(191,234,255,${0.14 + i * 0.13})`;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.ellipse(60, y, w / 2, 12, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
-  g.generateTexture(key, 120, 190);
-  g.destroy();
+  canvas.refresh();
   return key;
 }
 
 export function makeLotus(scene, key) {
   if (scene.textures.exists(key)) return key;
-  const g = scene.make.graphics({ x: 0, y: 0, add: false });
+  const canvas = scene.textures.createCanvas(key, 100, 100);
+  const ctx = canvas.getContext();
+  ctx.clearRect(0, 0, 100, 100);
   const petals = 8;
   for (let i = 0; i < petals; i++) {
     const a = (i / petals) * Math.PI * 2;
-    g.fillStyle(0xff7a3b, 0.85);
-    g.save();
-    g.translateCanvas(50, 50);
-    g.rotate(a);
-    g.fillEllipse(0, -26, 22, 40);
-    g.restore();
+    ctx.save();
+    ctx.translate(50, 50);
+    ctx.rotate(a);
+    ctx.fillStyle = 'rgba(255,122,59,0.85)';
+    ctx.beginPath();
+    ctx.ellipse(0, -26, 22, 40, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
-  g.fillStyle(0xffd23b, 1);
-  g.fillCircle(50, 50, 16);
-  g.generateTexture(key, 100, 100);
-  g.destroy();
+  ctx.fillStyle = '#ffd23b';
+  ctx.beginPath();
+  ctx.arc(50, 50, 16, 0, Math.PI * 2);
+  ctx.fill();
+  canvas.refresh();
   return key;
 }
 

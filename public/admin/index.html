@@ -39,7 +39,11 @@
   .b-warn { background: #9a5b16; }
   button:disabled { opacity: .45; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .grid3 > button { min-width: 0; padding-left: 8px; padding-right: 8px; overflow-wrap: anywhere; }
+  /* Long Serbian connection labels must wrap instead of forcing page overflow. */
+  .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+  .actions button { min-width: 0; padding-left: 8px; padding-right: 8px; overflow-wrap: anywhere; }
   .stat { background: var(--card2); border-radius: 10px; padding: 10px; text-align: center; }
   .stat b { display: block; font-size: 20px; }
   .stat span { font-size: 11px; color: var(--dim); text-transform: uppercase; }
@@ -102,14 +106,41 @@
     <label>TikTok korisničko ime (bez @)</label>
     <input id="ttUser" placeholder="npr. moj_kanal" autocomplete="off">
     <div style="height:10px"></div>
-    <div class="grid3">
+    <div class="actions">
       <button class="b-red" id="btnConnect" onclick="connectTiktok()">KONEKCIJA</button>
       <button class="b-dark" onclick="admin('disconnectTiktok')">DISKONEKCIJA</button>
-      <button class="b-dark" onclick="diagnose()">🩺 DIJAGNOSTIKA</button>
+      <button class="b-dark" onclick="diagnose()">DIJAGNOSTIKA</button>
     </div>
     <div style="height:8px"></div>
     <div class="legend" id="ttMsg" style="color:var(--warn)">—</div>
     <div id="diagResults" class="legend" style="margin-top:6px"></div>
+  </div>
+
+  <div class="card" id="pipelineCard">
+    <h2>🩺 TOK DOGAĐAJA (TIKTOK → SERVER → IGRAČ)</h2>
+    <div class="grid3" style="margin-bottom:8px">
+      <div class="stat"><b id="dgRaw">0</b><span>WebSocket poruke</span></div>
+      <div class="stat"><b id="dgDecoded">0</b><span>Dekodirane poruke</span></div>
+      <div class="stat"><b id="dgNormalized">0</b><span>Viewer događaji</span></div>
+    </div>
+    <div class="grid3" style="margin-bottom:8px">
+      <div class="stat"><b id="dgJoins">0</b><span>Join događaji</span></div>
+      <div class="stat"><b id="dgCreated">0</b><span>Kreirani igrači</span></div>
+      <div class="stat"><b id="dgDuplicates">0</b><span>Ignorisani duplikati</span></div>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <div class="stat"><b id="dgTeams">0 / 0</b><span>Crveni / plavi (real)</span></div>
+      <div class="stat"><b id="dgPlayers">0</b><span>Aktivni: real + SIM</span></div>
+      <div class="stat"><b id="dgIgnored">0</b><span>Ignorisani događaji</span></div>
+    </div>
+    <div class="legend" id="dgConnection" style="margin-bottom:6px">TikTok veza: —</div>
+    <div class="legend" id="dgBrowser" style="margin-bottom:6px">Browser Socket.IO: —</div>
+    <div class="legend" id="dgLastEvent" style="margin-bottom:6px">Poslednji događaj: —</div>
+    <div class="legend" id="dgLastJoin" style="margin-bottom:6px">Poslednji join: —</div>
+    <div class="legend" id="dgLastRaw" style="margin-bottom:6px">Poslednja sirova poruka: —</div>
+    <div class="legend" id="dgRoomStats" style="margin-bottom:6px">Room stats: —</div>
+    <div class="legend" id="pipelineResults" style="max-height:180px;overflow:auto">Nema zabeleženih događaja.</div>
+    <div style="color:var(--dim);font-size:11px;margin-top:6px">Sirove poruke ne sadrže tekst komentara. Room-user contributor liste nisu automatski snapshot gledaoca.</div>
   </div>
 
   <div class="card">
@@ -135,6 +166,19 @@
       <div class="stat"><b id="cBlue" style="color:var(--blue)">0</b><span>Plavi</span></div>
       <div class="stat"><b id="cAll">0</b><span>Ukupno</span></div>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>🔊 ZVUK I MUZIKA</h2>
+    <div class="switch"><span>Muzika i ambijent</span><div class="toggle on" id="tgAudioMusic" onclick="tg('tgAudioMusic')"></div></div>
+    <div class="switch"><span>Zvučni efekti</span><div class="toggle on" id="tgAudioSfx" onclick="tg('tgAudioSfx')"></div></div>
+    <label>Glasnoća muzike: <b id="audioMusicVal">40%</b></label>
+    <input type="range" id="audioMusicVol" min="0" max="100" value="40" oninput="audioVolLabel(this)">
+    <label>Glasnoća efekata: <b id="audioSfxVal">90%</b></label>
+    <input type="range" id="audioSfxVol" min="0" max="100" value="90" oninput="audioVolLabel(this)">
+    <div style="height:10px"></div>
+    <button class="b-ok" style="width:100%" onclick="audioSettings()">SAČUVAJ ZVUK ZA SVE IGRAČE</button>
+    <div class="legend" style="margin-top:6px">Promena se prenosi svim povezanim igračima. Prvi dodir na telefonu otključava zvuk.</div>
   </div>
 
   <div class="card">
@@ -166,7 +210,7 @@
     <h2>🖼 PORTRETI TIMOVA</h2>
     <div class="row">
       <div style="text-align:center">
-        <img id="prevRed" class="portraitPrev" src="/assets/commander-red.jpg">
+        <img id="prevRed" class="portraitPrev" src="/assets/portraits/saicic-improved.jpg">
         <div style="font-size:12px;color:var(--red);margin-top:4px" id="nameRed">SAICIC</div>
       </div>
       <div>
@@ -174,7 +218,7 @@
         <input type="file" id="fileRed" accept="image/*" onchange="uploadPortrait('red', this)">
       </div>
       <div style="text-align:center">
-        <img id="prevBlue" class="portraitPrev" src="/assets/commander-blue.jpg">
+        <img id="prevBlue" class="portraitPrev" src="/assets/portraits/vucic-improved.jpg">
         <div style="font-size:12px;color:var(--blue);margin-top:4px" id="nameBlue">VUCIC</div>
       </div>
       <div>
@@ -250,6 +294,10 @@
 let TOKEN = sessionStorage.getItem('adminToken') || '';
 const SP = ['','missile','bulletstorm','thunder','tornado','firelotus','meteor','dragonpalm','healshield','combo'];
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
 function toast(msg, err) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -290,7 +338,8 @@ function showLogin() {
 async function showPanel() {
   document.getElementById('loginBox').style.display = 'none';
   document.getElementById('panel').style.display = 'block';
-  await Promise.all([refreshState(), loadCfg()]);
+  getSocket();
+  await Promise.all([refreshState(), loadCfg(), refreshPipeline()]);
 }
 
 document.getElementById('pin').addEventListener('keyup', (e) => { if (e.key === 'Enter') login(); });
@@ -319,10 +368,29 @@ async function adminRaw(cmd, args) {
 }
 
 async function admin(cmd, args) {
+  if ((cmd === 'resetScores' || cmd === 'resetAll')
+    && !window.confirm(cmd === 'resetAll' ? ' Obrisi sve igrače i rezultate?' : 'Obrisati rezultate meča?')) return { cancelled: true };
   const resp = await adminRaw(cmd, args);
   if (resp?.error) toast(resp.error, true);
   else toast(cmd + ' ✓');
   refreshState();
+  return resp;
+}
+
+function audioVolLabel(input) {
+  const isMusic = input.id === 'audioMusicVol';
+  document.getElementById(isMusic ? 'audioMusicVal' : 'audioSfxVal').textContent = `${input.value}%`;
+}
+
+async function audioSettings() {
+  const resp = await adminRaw('audio', {
+    music: document.getElementById('tgAudioMusic').classList.contains('on'),
+    sfx: document.getElementById('tgAudioSfx').classList.contains('on'),
+    musicVolume: Number(document.getElementById('audioMusicVol').value) / 100,
+    sfxVolume: Number(document.getElementById('audioSfxVol').value) / 100,
+  });
+  if (resp?.error) toast(resp.error, true);
+  else { toast('Zvuk sačuvan za sve igrače ✓'); loadCfg(); }
   return resp;
 }
 
@@ -341,7 +409,7 @@ async function connectTiktok() {
     if (resp && resp.ok) {
       toast('POVEZANO ✓  @' + username);
       msg.style.color = 'var(--ok)';
-      msg.textContent = 'Povezano na @' + username + ' — gledaoci automatski ulaze u arenu.';
+      msg.textContent = 'Povezano na @' + username + ' — sačekajte stvarne događaje; panel ispod pokazuje gdje zastane.';
     } else {
       const err = resp?.error || 'nepoznata greška';
       toast(friendlyTikTokError(err), true);
@@ -355,6 +423,7 @@ async function connectTiktok() {
     btn.disabled = false;
     btn.textContent = 'KONEKCIJA';
     refreshState();
+    refreshPipeline();
   }
 }
 
@@ -364,8 +433,8 @@ async function diagnose() {
   const r = await adminRaw('diagnose');
   if (!r || r.error) { out.textContent = 'Dijagnostika neuspešna: ' + (r?.error || '?'); return; }
   out.innerHTML = r.results
-    .map((x) => `${x.ok ? '✅' : '❌'} ${x.name} <span style="color:var(--dim)">(${x.ms}ms${x.error ? ' — ' + x.error : ''})</span>`)
-    .join('<br>') + `<br><span style="color:${r.ok ? 'var(--ok)' : 'var(--red)'}">${r.hint}</span>`;
+    .map((x) => `${x.ok ? '✅' : '❌'} ${escapeHtml(x.name)} <span style="color:var(--dim)">(${x.ms}ms${x.error ? ' — ' + escapeHtml(x.error) : ''})</span>`)
+    .join('<br>') + `<br><span style="color:${r.ok ? 'var(--ok)' : 'var(--red)'}">${escapeHtml(r.hint)}</span>`;
 }
 
 function friendlyTikTokError(err) {
@@ -374,7 +443,7 @@ function friendlyTikTokError(err) {
     return 'Kanal trenutno NIJE LIVE. Pokreni LIVE strim — server automatski pokušava svakih 15s.';
   }
   if (/SignError|euler|403|quota/i.test(m)) {
-    return 'TikTok potpisivanje blokirano. Napravi BESPLATAN ključ na eulerstream.com → .env → API_KEY= → restart.';
+    return 'TikTok potpisivanje blokirano. Proveri uslove Euler Stream-a i, ako je potrebno, podesi API_KEY → restart.';
   }
   if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|Room ID|fetchRoomId/i.test(m)) {
     return 'Server ne može da priđe TikTok servisima. Klikni 🩺 DIJAGNOSTIKA za detalje (firewall/VPN/internet).';
@@ -384,9 +453,39 @@ function friendlyTikTokError(err) {
 }
 
 let _sock = null;
+let browserLastEvent = '';
+let browserLastSnapshot = '';
+let browserSnapshots = 0;
+let browserServerSockets = 0;
+
+function renderBrowserSocket() {
+  const node = document.getElementById('dgBrowser');
+  if (!node) return;
+  const connected = !!_sock?.connected;
+  const transport = _sock?.io?.engine?.transport?.name || 'polling/websocket';
+  node.textContent = `Browser Socket.IO: ${connected ? `POVEZAN (${transport})` : 'NIJE POVEZAN'}`
+    + ` · server klijenti: ${browserServerSockets} · snapshoti: ${browserSnapshots}`
+    + (browserLastSnapshot ? ` · poslednji snapshot: ${browserLastSnapshot}` : '')
+    + (browserLastEvent ? ` · poslednji događaj: ${browserLastEvent}` : '');
+}
+
 function getSocket() {
-  if (_sock && _sock.connected) return _sock;
+  if (_sock) return _sock;
   _sock = io({ transports: ['polling', 'websocket'], upgrade: true, reconnectionDelayMax: 3000 });
+  _sock.on('connect', () => { renderBrowserSocket(); refreshPipeline(); });
+  _sock.on('disconnect', renderBrowserSocket);
+  _sock.on('e', (events) => {
+    if (!Array.isArray(events) || !events.length) return;
+    const last = events[events.length - 1];
+    browserLastEvent = new Date().toLocaleTimeString() + ' · ' + String(last?.t || 'event');
+    renderBrowserSocket();
+  });
+  _sock.on('s', () => {
+    browserSnapshots++;
+    browserLastSnapshot = new Date().toLocaleTimeString();
+    renderBrowserSocket();
+  });
+  renderBrowserSocket();
   return _sock;
 }
 
@@ -395,6 +494,71 @@ async function announce() {
   if (!text) return;
   await admin('announce', { text });
   document.getElementById('annText').value = '';
+}
+
+// ---------------- TikTok → game pipeline diagnostics ----------------
+function diagTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString();
+}
+
+function diagIdentity(record) {
+  if (!record) return '—';
+  const identity = record.handle || record.userId || 'nepoznat identitet';
+  return `${record.kind || record.event || 'event'} · ${identity}${record.userId && record.handle ? ` (${record.userId})` : ''}`;
+}
+
+async function refreshPipeline() {
+  if (!TOKEN || !document.getElementById('pipelineCard')) return;
+  try {
+    const j = await api('/api/admin/tiktok/diagnostics');
+    browserServerSockets = Number(j.browserSockets) || 0;
+    const t = j.tiktok || {};
+    const g = j.game || {};
+    const set = (id, value) => { const node = document.getElementById(id); if (node) node.textContent = value; };
+    set('dgRaw', Number(t.rawMessages) || 0);
+    set('dgDecoded', Number(t.decodedMessages) || 0);
+    set('dgNormalized', Number(t.viewerEvents) || 0);
+    set('dgJoins', Number(t.joinSignals) || 0);
+    set('dgCreated', Number(g.createdPlayers) || 0);
+    set('dgDuplicates', Number(g.duplicateJoins) || 0);
+    set('dgIgnored', (Number(g.ignoredEvents) || 0) + (Number(t.missingIdentity) || 0));
+    const realTeams = g.realTeams || g.teams || {};
+    set('dgTeams', `${realTeams.red || 0} / ${realTeams.blue || 0}`);
+    set('dgPlayers', `${Number(g.activeRealPlayers) || 0} + ${Number(g.simPlayers) || 0} SIM`);
+    const playersNode = document.getElementById('dgPlayers');
+    if (playersNode) playersNode.title = `Realno aktivno: ${g.activeRealPlayers || 0}; SIM aktivno: ${g.simPlayers || 0}`;
+    set('dgConnection', `TikTok veza: ${t.state || 'idle'} · @${t.username || '—'} · soba ${t.roomId || '—'} · connected ${diagTime(t.connectedAt)} · poslednji raw ${diagTime(t.lastSocketDataAt)} · decoded ${diagTime(t.lastDecodedAt)}`);
+    const joinsNode = document.getElementById('dgJoins');
+    if (joinsNode) joinsNode.title = `Realni join događaji; SIM join događaji: ${g.simJoinSignals || 0}`;
+    const createdNode = document.getElementById('dgCreated');
+    if (createdNode) createdNode.title = `Realno kreirani igrači; SIM kreirani: ${g.simCreatedPlayers || 0}`;
+    const duplicates = document.getElementById('dgDuplicates');
+    if (duplicates) duplicates.title = `TikTok dedupe: ${t.stats?.duplicatesIgnored || 0}; igra duplicate joins: ${g.duplicateJoins || 0}`;
+    set('dgLastEvent', `Poslednji viewer događaj: ${diagTime(t.lastViewerEvent?.at || g.lastEvent?.at)} · ${diagIdentity(t.lastViewerEvent || g.lastEvent)}`);
+    set('dgLastJoin', `Poslednji join: ${diagTime(t.lastJoin?.at || g.lastJoin?.at)} · ${diagIdentity(t.lastJoin || g.lastJoin)}${g.lastJoin?.outcome ? ` · ${g.lastJoin.outcome}` : ''}${g.lastJoin?.team ? ` · ${g.lastJoin.team}` : ''}`);
+    const raw = t.lastRawEvent;
+    set('dgLastRaw', `Poslednja sirova poruka: ${raw ? `${diagTime(raw.at)} · ${raw.event || 'unknown'}${raw.dataType ? ` · ${raw.dataType}` : ''}${raw.userId ? ` · ${raw.userId}` : ' · bez identiteta'}` : '—'}`);
+    set('dgRoomStats', `Room stats: 👀 ${t.roomStats?.viewerCount || 0} ·❤ ${t.roomStats?.roomLikes || 0} ·💠 ${t.roomStats?.diamondsTotal || 0} · contributor zapisa: ${t.roomStats?.contributorsReported || 0} (nije snapshot gledaoca)`);
+
+    const stream = [
+      ...(t.recentRaw || []).map((x) => ({ ...x, stream: 'raw' })),
+      ...(t.recentEvents || []).filter((x) => x.kind !== 'tiktokStatus').map((x) => ({ ...x, stream: 'game' })),
+    ].sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-10).reverse();
+    const out = document.getElementById('pipelineResults');
+    if (out) {
+      out.innerHTML = stream.length ? stream.map((x) => {
+        const kind = x.stream === 'raw' ? `RAW ${x.event || '?'}` : `GAME ${x.kind || '?'}`;
+        const detail = x.dataType || x.method || (x.outcome ? x.outcome : '') || (x.aliasOnly ? 'alias' : '');
+        return `<div>${escapeHtml(diagTime(x.at))} · <b>${escapeHtml(kind)}</b> · ${escapeHtml(diagIdentity(x))}${detail ? ` · ${escapeHtml(detail)}` : ''}</div>`;
+      }).join('') : 'Nema zabeleženih događaja. CONNECTED samo znači da je konekcija uspostavljena.';
+    }
+    renderBrowserSocket();
+  } catch (e) {
+    const out = document.getElementById('pipelineResults');
+    if (out && e.message !== 'unauthorized') out.textContent = 'Dijagnostika nije dostupna: ' + e.message;
+  }
 }
 
 // ---------------- state polling ----------------
@@ -414,10 +578,13 @@ async function refreshState() {
     const msgEl = document.getElementById('ttMsg');
     if (s.state === 'connected') {
       msgEl.style.color = 'var(--ok)';
-      msgEl.textContent = `Povezano na @${s.username} — gledaoci automatski ulaze u arenu.`;
+      msgEl.textContent = `Povezano na @${s.username} — proverite tok događaja i kreirane igrače ispod.`;
     } else if (s.state === 'waiting') {
       msgEl.style.color = 'var(--warn)';
       msgEl.textContent = '@' + s.username + ' nije LIVE — čekam početak strima (provera na 15s).';
+    } else if (s.message && (s.state === 'connecting' || s.state === 'disconnected')) {
+      msgEl.style.color = 'var(--warn)';
+      msgEl.textContent = s.message;
     } else if (s.lastError) {
       msgEl.style.color = 'var(--red)';
       msgEl.textContent = friendlyTikTokError(s.lastError);
@@ -440,11 +607,12 @@ async function refreshState() {
     document.getElementById('plCount').textContent = (j.players || []).length;
     document.getElementById('plList').innerHTML = (j.players || [])
       .sort((a, b) => b.dmg - a.dmg).slice(0, 60)
-      .map((p) => `<div>${p.team === 'red' ? '🔴' : '🔵'} ${p.sim ? '[SIM] ' : ''}<b>${p.name}</b> — šteta: <b>${p.dmg}</b>, nivo: ${p.level}, oružje: T${p.tier}, lajkovi: ${p.likes}, 💠${p.diamonds}</div>`)
+      .map((p) => `<div>${p.team === 'red' ? '🔴' : '🔵'} ${p.sim ? '[SIM] ' : ''}<b>${escapeHtml(p.name)}</b> — šteta: <b>${p.dmg}</b>, nivo: ${p.level}, oružje: T${p.tier}, lajkovi: ${p.likes}, 💠${p.diamonds}</div>`)
       .join('') || 'Nema igrača još.';
   } catch (e) { /* silent */ }
 }
 setInterval(refreshState, 3000);
+setInterval(refreshPipeline, 2000);
 
 // ---------------- simulator sliders ----------------
 function simVal(el) {
@@ -453,16 +621,12 @@ function simVal(el) {
   let v = Number(el.value);
   if (el.id === 'simL' || el.id === 'simG') v = v / 100;
   out.textContent = v;
-  getSocket().emit('admin', {
-    cmd: 'simParams',
-    token: TOKEN,
-    args: {
-      viewers: Number(document.getElementById('simV').value),
-      joinIntervalMs: Number(document.getElementById('simJ').value),
-      likeChance: Number(document.getElementById('simL').value) / 100,
-      giftChance: Number(document.getElementById('simG').value) / 100,
-    },
-  }, () => {});
+  adminRaw('simParams', {
+    viewers: Number(document.getElementById('simV').value),
+    joinIntervalMs: Number(document.getElementById('simJ').value),
+    likeChance: Number(document.getElementById('simL').value) / 100,
+    giftChance: Number(document.getElementById('simG').value) / 100,
+  }).then(() => refreshState());
 }
 
 // ---------------- portraits ----------------
@@ -517,6 +681,13 @@ async function loadCfg() {
   document.getElementById('cfgLikeMax').value = CFG.likes.maxTier;
   document.getElementById('cfgMaxTeam').value = CFG.combat.maxPlayersPerTeam;
   document.getElementById('cfgQuality').value = CFG.perf.quality;
+  const audio = CFG.audio || { music: true, sfx: true, musicVolume: 0.4, sfxVolume: 0.9 };
+  document.getElementById('tgAudioMusic').classList.toggle('on', audio.music !== false);
+  document.getElementById('tgAudioSfx').classList.toggle('on', audio.sfx !== false);
+  document.getElementById('audioMusicVol').value = Math.round((audio.musicVolume ?? 0.4) * 100);
+  document.getElementById('audioSfxVol').value = Math.round((audio.sfxVolume ?? 0.9) * 100);
+  audioVolLabel(document.getElementById('audioMusicVol'));
+  audioVolLabel(document.getElementById('audioSfxVol'));
   document.getElementById('cfgThresholds').value = (CFG.progression.damageThresholds || []).join(', ');
   for (const [id, path] of toggles) {
     document.getElementById(id).classList.toggle('on', !!getPath(CFG, path));

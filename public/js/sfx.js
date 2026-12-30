@@ -49,6 +49,9 @@ const SFX = {
   ambSrc: null,
   sfxEnabled: true,
   musicEnabled: true,
+  musicVolume: MUSIC_VOL,
+  ambVolume: AMB_VOL,
+  sfxVolume: SFX_VOL,
   unlocked: false,
   _last: {},
   _loading: false,
@@ -57,7 +60,13 @@ const SFX = {
   unlock() {
     if (this.unlocked) {
       // Mobile browsers can suspend the AudioContext between gestures.
-      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume?.().catch?.(() => {});
+      if (this.ctx && this.ctx.state === 'suspended') {
+        Promise.resolve(this.ctx.resume?.()).then(() => {
+          if (this.ctx.state !== 'suspended') this.startMusic();
+        }).catch(() => {});
+      } else {
+        this.startMusic();
+      }
       return;
     }
     try {
@@ -69,13 +78,13 @@ const SFX = {
       this.master.gain.value = 1;
       this.master.connect(this.ctx.destination);
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = this.musicEnabled ? MUSIC_VOL : 0;
+      this.musicGain.gain.value = this.musicEnabled ? this.musicVolume : 0;
       this.musicGain.connect(this.master);
       this.ambGain = this.ctx.createGain();
-      this.ambGain.gain.value = this.musicEnabled ? AMB_VOL : 0;
+      this.ambGain.gain.value = this.musicEnabled ? this.ambVolume : 0;
       this.ambGain.connect(this.master);
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = this.sfxEnabled ? SFX_VOL : 0;
+      this.sfxGain.gain.value = this.sfxEnabled ? this.sfxVolume : 0;
       this.sfxGain.connect(this.master);
       this.unlocked = true;
       this._loadAll();
@@ -139,8 +148,13 @@ const SFX = {
 
   // ---------------- music / ambience ----------------
   startMusic() {
-    if (!this.unlocked || !this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume?.().catch?.(() => {});
+    if (!this.unlocked || !this.ctx || !this.musicEnabled) return;
+    if (this.ctx.state === 'suspended') {
+      Promise.resolve(this.ctx.resume?.()).then(() => {
+        if (this.ctx.state !== 'suspended') this.startMusic();
+      }).catch(() => {});
+      return;
+    }
     if (!this.musicSrc) {
       const music = this.buffers.get('music');
       if (music) {
@@ -169,18 +183,34 @@ const SFX = {
 
   setMusicEnabled(on) {
     this.musicEnabled = !!on;
-    if (this.musicGain) {
-      this.musicGain.gain.value = on ? MUSIC_VOL : 0;
-      this.ambGain.gain.value = on ? AMB_VOL : 0;
-    }
+    if (this.musicGain) this.musicGain.gain.value = on ? this.musicVolume : 0;
+    if (this.ambGain) this.ambGain.gain.value = on ? this.ambVolume : 0;
     if (on) this.startMusic();
     try { localStorage.setItem('svv_music', on ? '1' : '0'); } catch (e) { /* ignore */ }
   },
 
   setSfxEnabled(on) {
     this.sfxEnabled = !!on;
-    if (this.sfxGain) this.sfxGain.gain.value = on ? SFX_VOL : 0;
+    if (this.sfxGain) this.sfxGain.gain.value = on ? this.sfxVolume : 0;
     try { localStorage.setItem('svv_sfx', on ? '1' : '0'); } catch (e) { /* ignore */ }
+  },
+
+  setVolumes({ music, sfx } = {}) {
+    const clamp = (v, fallback) => Math.max(0, Math.min(1, Number.isFinite(Number(v)) ? Number(v) : fallback));
+    if (music != null) this.musicVolume = clamp(music, this.musicVolume);
+    if (sfx != null) this.sfxVolume = clamp(sfx, this.sfxVolume);
+    this.ambVolume = this.musicVolume * 0.4;
+    if (this.musicGain) this.musicGain.gain.value = this.musicEnabled ? this.musicVolume : 0;
+    if (this.ambGain) this.ambGain.gain.value = this.musicEnabled ? this.ambVolume : 0;
+    if (this.sfxGain) this.sfxGain.gain.value = this.sfxEnabled ? this.sfxVolume : 0;
+  },
+
+  /** Apply the server's global audio settings to every connected client. */
+  configure(audio) {
+    if (!audio) return;
+    this.setMusicEnabled(audio.music !== false);
+    this.setSfxEnabled(audio.sfx !== false);
+    this.setVolumes({ music: audio.musicVolume, sfx: audio.sfxVolume });
   },
 
   // ---------------- sfx ----------------

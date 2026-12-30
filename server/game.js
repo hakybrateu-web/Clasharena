@@ -23,13 +23,31 @@ import { loadState, saveState } from './store.js';
 
 const MAX_QUEUE = 1200;
 
+function identityKeys(user = {}) {
+  const keys = [];
+  const add = (prefix, value) => {
+    if (value == null) return;
+    const text = String(value).trim();
+    if (!text || text === '0') return;
+    keys.push(`${prefix}:${prefix === 'u' ? text.toLowerCase() : text}`);
+  };
+  add('i', user.userId);
+  add('i', user.id);
+  add('i', user.idStr);
+  add('i', user.user_id);
+  for (const value of [user.uniqueId, user.displayId, user.unique_id, user.display_id]) add('u', value);
+  for (const value of [user.secUid, user.sec_uid]) add('s', value);
+  return keys;
+}
+
 export class GameServer extends EventEmitter {
   constructor(cfg, opts = {}) {
     super();
     this.cfg = cfg;
     this.io = null;
     this.headless = !!opts.headless;
-    this.players = new Map();        // userId -> Player
+    this.players = new Map();        // canonical userId -> Player
+    this.playerKeys = new Map();     // numeric ID / username / secUid aliases -> canonical userId
     this.byId = new Map();           // short id -> Player
     this.queue = [];
     this.rng = opts.rng || Math.random;
@@ -45,8 +63,32 @@ export class GameServer extends EventEmitter {
     this._shuttingDown = false;
     this._dirty = false;
     this.pendingStrikes = [];
+    this._specialTimers = new Map(); // timer -> source player id
+    this.projectiles = [];
+    this._projectileId = 0;
     this.giftBuffers = new Map();    // `${userId}:${giftId}` -> streak buffer
     this.likeStats = { total: 0 };
+    this.pipeline = {
+      received: 0,
+      processed: 0,
+      joinSignals: 0,
+      createdPlayers: 0,
+      reactivatedPlayers: 0,
+      duplicateJoins: 0,
+      ignoredEvents: 0,
+      queueDropped: 0,
+      simEvents: 0,
+      simJoinSignals: 0,
+      simCreatedPlayers: 0,
+      simReactivatedPlayers: 0,
+      simDuplicateJoins: 0,
+      simIgnoredEvents: 0,
+      lastEvent: null,
+      simLastEvent: null,
+      lastJoin: null,
+      simLastJoin: null,
+      recent: [],
+    };
 
     this.match = {
       number: 0, phase: 'idle', endsAt: 0,
@@ -60,6 +102,17 @@ export class GameServer extends EventEmitter {
     if (restored && restored.players) {
       for (const [userId, rec] of Object.entries(restored.players)) {
         if (this._restorePlayer(userId, rec)) this.restoredCount++;
+      }
+    }
+    // Aliases are part of identity, not just a transient cache. Restore them
+    // after all canonical players exist so old numeric IDs cannot duplicate a
+    // viewer whose first event contained only a handle.
+    if (restored?.playerKeys && typeof restored.playerKeys === 'object') {
+      for (const [key, canonical] of Object.entries(restored.playerKeys)) {
+        const p = this.players.get(String(canonical));
+        if (!p) continue;
+        const existing = this.playerKeys.get(key);
+        if (!existing || existing === p.userId) this.playerKeys.set(key, p.userId);
       }
     }
     if (restored && restored.portraitVersions) this.portraitVersions = restored.portraitVersions;
@@ -93,6 +146,128 @@ export class GameServer extends EventEmitter {
     tiktok.on('event', (ev) => this.enqueue(ev));
   }
 
+  _recordPipelineEvent(ev) {
+    const user = ev?.user || {};
+    const record = {
+      at: new Date().toISOString(),
+      kind: ev?.kind || 'unknown',
+      userId: String(user.userId || user.id || ''),
+      handle: String(user.uniqueId || user.displayId || ''),
+      sim: !!ev?.sim,
+    };
+    this.pipeline.received++;
+    this.pipeline.processed++;
+    if (record.sim) {
+      this.pipeline.simEvents++;
+      this.pipeline.simLastEvent = record;
+    } else this.pipeline.lastEvent = record;
+    this.pipeline.recent.push(record);
+    if (this.pipeline.recent.length > 24) this.pipeline.recent.splice(0, this.pipeline.recent.length - 24);
+  }
+
+  _noteJoin(p, ev, outcome) {
+    const record = {
+      at: new Date().toISOString(),
+      outcome,
+      playerId: p?.id || null,
+      userId: String(p?.userId || ev?.user?.userId || ev?.user?.id || ''),
+      handle: String(p?.uniqueId || ev?.user?.uniqueId || ev?.user?.displayId || ''),
+      team: p?.team || null,
+      sim: !!ev?.sim,
+    };
+    if (record.sim) {
+      this.pipeline.simJoinSignals++;
+      this.pipeline.simLastJoin = record;
+    } else {
+      this.pipeline.joinSignals++;
+      this.pipeline.lastJoin = record;
+    }
+    return record;
+  }
+
+  _noteIgnored(ev) {
+    if (ev?.sim) this.pipeline.simIgnoredEvents++;
+    else this.pipeline.ignoredEvents++;
+  }
+
+  diagnosticsView() {
+    const active = [...this.players.values()].filter((p) => p.active);
+    const real = active.filter((p) => !p.sim);
+    const sim = active.filter((p) => p.sim);
+    const countTeams = (players) => ({
+      red: players.filter((p) => p.team === 'red').length,
+      blue: players.filter((p) => p.team === 'blue').length,
+    });
+    return {
+      ...this.pipeline,
+      recent: this.pipeline.recent.map((item) => ({ ...item })),
+      players: this.players.size,
+      activePlayers: active.length,
+      activeRealPlayers: real.length,
+      simPlayers: sim.length,
+      teams: this.teamCounts(),
+      realTeams: countTeams(real),
+      simTeams: countTeams(sim),
+    };
+  }
+
+  _playerJoinEvent(p) {
+    return {
+      t: 'pjoin', id: p.id, name: p.nickname, user: p.uniqueId, team: p.team,
+      sim: p.sim, lvl: p.level, dmg: Math.round(p.damageTotal),
+      r: Math.round(p.sizeForLevel(this.cfg)), avatar: p.avatarFile || p.avatarUrl || null,
+      x: Math.round(p.x), y: Math.round(p.y),
+    };
+  }
+
+  _broadcastJoin() {
+    // A real join must not wait for the next 10 Hz tick: update the leaderboard,
+    // flush the join event, then send a snapshot containing the new fighter.
+    this.broadcastLeaderboard();
+    this.flushEvents();
+    this.broadcastSnapshot();
+  }
+
+  /** Resolve every known identity form to one canonical player. */
+  findPlayer(user = {}) {
+    for (const value of [user.userId, user.id, user.idStr, user.user_id]) {
+      const direct = String(value ?? '').trim();
+      if (direct && direct !== '0' && this.players.has(direct)) return this.players.get(direct);
+    }
+    for (const key of identityKeys(user)) {
+      const canonical = this.playerKeys.get(key);
+      if (canonical && this.players.has(canonical)) return this.players.get(canonical);
+    }
+    return null;
+  }
+
+  registerPlayerAliases(p, user = {}) {
+    // Keep every identity observed for this player, including fields that
+    // were absent from the first MEMBER event. Never overwrite a different
+    // player's existing alias.
+    const records = [
+      { userId: p.userId, uniqueId: p.uniqueId, secUid: p.secUid },
+      user,
+      {
+        userId: user.userId,
+        id: user.id,
+        uniqueId: user.uniqueId,
+        displayId: user.displayId,
+        unique_id: user.unique_id,
+        display_id: user.display_id,
+        secUid: user.secUid,
+        sec_uid: user.sec_uid,
+      },
+    ];
+    for (const record of records) {
+      for (const key of identityKeys(record)) {
+        const existing = this.playerKeys.get(key);
+        if (existing && existing !== p.userId && this.players.has(existing)) continue;
+        this.playerKeys.set(key, p.userId);
+      }
+    }
+  }
+
   // ----------------------------------------------------------------
   // Event queue (protects the simulation from TikTok event floods)
   // ----------------------------------------------------------------
@@ -100,6 +275,7 @@ export class GameServer extends EventEmitter {
     if (this.queue.length >= MAX_QUEUE) {
       this.queue.splice(0, this.queue.length - MAX_QUEUE + 1);
       this._dropped = (this._dropped || 0) + 1;
+      this.pipeline.queueDropped++;
     }
     this.queue.push(ev);
   }
@@ -109,6 +285,7 @@ export class GameServer extends EventEmitter {
     while (this.queue.length > 0 && budget-- > 0) {
       const ev = this.queue.shift();
       try { this.ingest(ev); } catch (err) {
+        this._noteIgnored(ev);
         console.error('[game] ingest error:', err.message);
       }
     }
@@ -118,6 +295,7 @@ export class GameServer extends EventEmitter {
   // Ingest: one normalized event (real TikTok or simulator)
   // ----------------------------------------------------------------
   ingest(ev) {
+    this._recordPipelineEvent(ev);
     switch (ev.kind) {
       case 'join': return this.handleJoin(ev);
       case 'chat': return this.handleChat(ev);
@@ -137,7 +315,9 @@ export class GameServer extends EventEmitter {
         this.pushEvent({ t: 'tt', state: ev.state, username: ev.username || '', msg: ev.message || '', vc: ev.viewerCount || 0 });
         return;
       }
-      default: return;
+      default:
+        this._noteIgnored(ev);
+        return;
     }
   }
 
@@ -149,6 +329,7 @@ export class GameServer extends EventEmitter {
   teamCounts() {
     let red = 0, blue = 0;
     for (const p of this.players.values()) {
+      if (!p.active) continue; // restored/offline players do not occupy a slot
       if (p.team === 'red') red++; else blue++;
     }
     return { red, blue };
@@ -156,7 +337,7 @@ export class GameServer extends EventEmitter {
 
   activeCount(team) {
     let n = 0;
-    for (const p of this.players.values()) if (p.team === team) n++;
+    for (const p of this.players.values()) if (p.team === team && p.active) n++;
     return n;
   }
 
@@ -177,39 +358,100 @@ export class GameServer extends EventEmitter {
     return t;
   }
 
+  /** Resolve a viewer before processing any event, even if its JOIN arrived later. */
+  ensurePlayer(ev) {
+    const user = ev.user || {};
+    let p = this.findPlayer(user);
+    if (p && !p.active && (!ev.sim || p.sim)) {
+      this.activatePlayer(p);
+      if (p.sim || ev.sim) this.pipeline.simReactivatedPlayers++;
+      else this.pipeline.reactivatedPlayers++;
+      this._noteJoin(p, ev, 'reactivated');
+      this.pushEvent(this._playerJoinEvent(p));
+      if (!p.sim) this._broadcastJoin();
+    }
+    if (!p && this.cfg.autoJoin && ev.sim !== true) {
+      // Real TikTok events are a join fallback too. Keep the simulator's
+      // historical behavior: unknown simulated events are ignored rather than
+      // accidentally creating fighters out of order.
+      this.handleJoin({ ...ev, kind: 'join' });
+      p = this.findPlayer(user);
+    } else if (!p) {
+      this._noteIgnored(ev);
+      this._noteJoin(null, ev, 'ignored_autojoin');
+    }
+    return p;
+  }
+
   handleJoin(ev) {
     const user = ev.user || {};
-    const userId = String(user.userId || user.uniqueId || '').trim();
-    if (!userId) return;
+    const rawId = [user.userId, user.id, user.idStr, user.user_id, user.uniqueId, user.displayId, user.unique_id, user.display_id, user.secUid, user.sec_uid]
+      .map((value) => value == null ? '' : String(value).trim())
+      .find((value) => value && value !== '0') || '';
+    if (!rawId) {
+      this._noteIgnored(ev);
+      this._noteJoin(null, ev, 'missing_identity');
+      return;
+    }
+    const userId = rawId;
 
-    // Duplicate prevention: same TikTok user -> same player, always.
-    let p = this.players.get(userId);
+    // Duplicate prevention across partial MEMBER/CHAT/LIKE/GIFT payloads.
+    // aliasOnly events use this same path: update aliases without replaying
+    // an active join, or recover the player if the original join was lost.
+    let p = this.findPlayer(user);
     if (p) {
-      // Existing viewer came back (repeated MEMBER event / reconnect).
-      if (!p.active && this.match.phase === 'fighting') this.activatePlayer(p);
-      this.pushEvent({ t: 'pjoin', id: p.id }); // let clients re-show them
+      const wasOffline = !p.active;
+      const newHandle = user.uniqueId || user.displayId || user.unique_id || user.display_id || '';
+      const numericId = String(user.userId ?? user.id ?? '');
+      p.secUid = p.secUid || user.secUid || user.sec_uid || '';
+      if (user.nickname) p.nickname = user.nickname;
+      if (newHandle && (!p.uniqueId || p.uniqueId === p.userId || p.uniqueId === numericId)) {
+        p.uniqueId = newHandle;
+      }
+      this.registerPlayerAliases(p, user);
+      if (wasOffline && (!ev.sim || p.sim)) {
+        this.activatePlayer(p);
+        if (p.sim || ev.sim) this.pipeline.simReactivatedPlayers++;
+        else this.pipeline.reactivatedPlayers++;
+        this._noteJoin(p, ev, 'reactivated');
+        this.pushEvent(this._playerJoinEvent(p)); // full identity, not an anonymous placeholder
+        if (!p.sim) this._broadcastJoin();
+      } else if (!wasOffline) {
+        if (p.sim || ev.sim) this.pipeline.simDuplicateJoins++;
+        else this.pipeline.duplicateJoins++;
+        this._noteJoin(p, ev, 'duplicate');
+      }
       this.maybeCacheAvatar(p, ev);
       return;
     }
 
-    if (!this.cfg.autoJoin) return;
+    if (!this.cfg.autoJoin) {
+      this._noteIgnored(ev);
+      this._noteJoin(null, ev, 'ignored_autojoin');
+      return;
+    }
     const team = this.pickTeam();
     if (!team) {
+      this._noteIgnored(ev);
+      this._noteJoin(null, ev, 'arena_full');
       this.pushAnnouncement('ARENA JE PUNA!', 'match');
       return;
     }
 
+    const handle = user.uniqueId || user.displayId || user.unique_id || user.display_id || userId;
     p = new Player({
       userId,
-      uniqueId: user.uniqueId || userId,
-      nickname: user.nickname || user.uniqueId || userId,
+      uniqueId: handle,
+      nickname: user.nickname || handle,
       team,
       sim: !!ev.sim,
+      secUid: user.secUid || user.sec_uid || '',
     });
     p.maxHp = this.cfg.combat.baseHp + (p.level - 1) * this.cfg.combat.hpPerLevel;
     p.hp = p.maxHp;
     this.players.set(userId, p);
     this.byId.set(p.id, p);
+    this.registerPlayerAliases(p, user);
     this._dirty = true;
 
     if (ev.sim) {
@@ -218,30 +460,25 @@ export class GameServer extends EventEmitter {
     this.maybeCacheAvatar(p, ev);
     placeInSpawn(this, p);
     p.active = true;
+    p.invulnerableUntil = this.now + 500;
 
-    this.pushEvent({
-      t: 'pjoin',
-      id: p.id,
-      name: p.nickname,
-      user: p.uniqueId,
-      team: p.team,
-      sim: p.sim,
-      lvl: p.level,
-      dmg: Math.round(p.damageTotal),
-      r: Math.round(p.sizeForLevel(this.cfg)),
-      avatar: p.avatarFile || p.avatarUrl || null,
-      x: Math.round(p.x), y: Math.round(p.y),
-    });
+    if (p.sim || ev.sim) this.pipeline.simCreatedPlayers++;
+    else this.pipeline.createdPlayers++;
+    this._noteJoin(p, ev, 'created');
+    this.pushEvent(this._playerJoinEvent(p));
     if (p.damageTotal > 0) {
       this.pushAnnouncement(`${p.nickname} SE VRACA! ŠTETA: ${fmtK(p.damageTotal)}`, 'join');
     } else {
       this.pushAnnouncement(`${p.nickname} SE PRIDRUZUJE TIMU ${this.teamName(team)}!`, 'join');
     }
+    if (!p.sim) this._broadcastJoin();
   }
 
   maybeCacheAvatar(p, ev) {
     const url = ev?.user?.avatarUrl || p.avatarUrl;
-    if (!url || p.avatarFile) return;
+    // Data URLs are simulator/local assets; keep them client-side instead of
+    // writing SVG bytes under a misleading image extension.
+    if (!url || p.avatarFile || url.startsWith('data:')) return;
     if (p.avatarPending) return;
     p.avatarPending = true;
     cacheAvatar(p.userId, url)
@@ -258,18 +495,17 @@ export class GameServer extends EventEmitter {
 
   activatePlayer(p) {
     p.active = true;
+    p.restored = false;
     p.alive = true;
     p.hp = p.maxHp;
     placeInSpawn(this, p);
     p.cooldownUntil = this.now + 600;
+    p.invulnerableUntil = this.now + 600;
   }
 
   handleChat(ev) {
-    const user = ev.user || {};
-    const userId = String(user.userId || user.uniqueId || '').trim();
-    if (!userId) return;
-    const p = this.players.get(userId);
-    if (!p) return; // only players who joined can switch (auto-join handles the rest)
+    const p = this.ensurePlayer(ev);
+    if (!p) return; // autoJoin=false or an identity-less event
 
     const sw = this.cfg.teamSwitch;
     if (!sw.enabled) return;
@@ -290,16 +526,21 @@ export class GameServer extends EventEmitter {
     this.pushAnnouncement(`${p.nickname} JE PRESAO U TIM ${this.teamName(target)}!`, target);
   }
 
+  handleSocial(ev, action, kind) {
+    const p = this.ensurePlayer(ev);
+    if (!p) return;
+    const target = kind === 'follow' ? 'LIVE' : 'STRIM';
+    this.pushAnnouncement(`${p.nickname} JE ${action} ${target}!`, p.team);
+  }
+
   // ----------------------------------------------------------------
   // Likes: 100 likes => weapon upgrade
   // ----------------------------------------------------------------
   handleLike(ev) {
-    const user = ev.user || {};
-    const userId = String(user.userId || user.uniqueId || '').trim();
-    if (!userId) return;
-    const p = this.players.get(userId);
-    const n = Math.max(0, Number(ev.likeCount ?? 0));
+    const rawLikes = Number(ev.likeCount ?? ev.count ?? 0);
+    const n = Number.isFinite(rawLikes) ? Math.max(0, rawLikes) : 0;
     if (n <= 0) return;
+    const p = this.ensurePlayer(ev);
     this.likeStats.total += n;
     if (!p) return; // likes from non-players (no MEMBER yet) are counted globally only
 
@@ -328,19 +569,19 @@ export class GameServer extends EventEmitter {
   // ----------------------------------------------------------------
   handleGift(ev) {
     const user = ev.user || {};
-    const userId = String(user.userId || user.uniqueId || '').trim();
-    if (!userId) return;
-    const p = this.players.get(userId);
+    const p = this.ensurePlayer(ev);
+    if (!p) return;
     const g = normalizeGiftEvent(ev);
 
     // Buffer streakable gifts until repeatEnd (or timeout) so we never
     // double-award and never lose a streak across reconnects.
-    const key = `${userId}:${ev.giftId ?? g.name}`;
+    const key = `${p.userId}:${ev.giftId ?? g.name}:${ev.groupId || ''}`;
     if (!g.finished) {
-      const buf = this.giftBuffers.get(key) || { count: 0, name: g.name, diamonds: g.diamonds, user, lastTs: 0, sim: !!ev.sim };
+      const buf = this.giftBuffers.get(key) || { count: 0, name: g.name, diamonds: g.diamonds, user, userId: p.userId, lastTs: 0, sim: !!ev.sim };
       buf.count += g.count;
       buf.lastTs = Date.now();
       buf.user = user;
+      buf.userId = p.userId;
       this.giftBuffers.set(key, buf);
       return;
     }
@@ -360,7 +601,7 @@ export class GameServer extends EventEmitter {
     for (const [key, buf] of this.giftBuffers) {
       if (now - buf.lastTs > 15000) {
         this.giftBuffers.delete(key);
-        const p = this.players.get(key.split(':')[0]);
+        const p = this.players.get(buf.userId || key.split(':')[0]);
         if (p) this.awardGift(p, buf.user, buf.name, buf.diamonds, buf.count, buf.sim);
       }
     }
@@ -407,6 +648,14 @@ export class GameServer extends EventEmitter {
   // ----------------------------------------------------------------
   // Special attacks
   // ----------------------------------------------------------------
+  cancelSpecialTimers(sourceId = null) {
+    for (const [timer, ownerId] of this._specialTimers) {
+      if (sourceId != null && ownerId !== sourceId) continue;
+      clearTimeout(timer);
+      this._specialTimers.delete(timer);
+    }
+  }
+
   triggerSpecial(type, team, sourceId, scale = 1) {
     const def = this.cfg.specials[type];
     if (!def) return;
@@ -437,6 +686,7 @@ export class GameServer extends EventEmitter {
     const schedule = (msFromNow, kind, x, y, extra = {}) => {
       this.pendingStrikes.push({
         at: this.now + msFromNow, kind, type, team, sourceId,
+        sim: !!source?.sim,
         damage: (def.damage || 0) * scale, aoe: def.aoe || 100, x, y,
         shieldMs: def.durationMs, ...extra,
       });
@@ -497,8 +747,15 @@ export class GameServer extends EventEmitter {
       }
       case 'combo': {
         this.triggerSpecial('firelotus', team, sourceId, scale);
-        setTimeout(() => { if (!this._shuttingDown) this.triggerSpecial('thunder', team, sourceId, scale); }, 2200);
-        setTimeout(() => { if (!this._shuttingDown) this.triggerSpecial('meteor', team, sourceId, scale); }, 4200);
+        for (const [delay, kind] of [[2200, 'thunder'], [4200, 'meteor']]) {
+          const timer = setTimeout(() => {
+            this._specialTimers.delete(timer);
+            if (!this._shuttingDown && this.match.phase === 'fighting') {
+              this.triggerSpecial(kind, team, sourceId, scale);
+            }
+          }, delay);
+          this._specialTimers.set(timer, sourceId);
+        }
         break;
       }
       default: break;
@@ -522,11 +779,46 @@ export class GameServer extends EventEmitter {
     return list.slice(0, n);
   }
 
+  /** Remove simulator-owned state without touching real viewers or their shots. */
+  removeSimulatedState() {
+    const simPlayers = [...this.players.values()].filter((p) => p.sim);
+    const simIds = new Set(simPlayers.map((p) => p.id));
+
+    // Events may still be waiting in the bounded queue when LIVE connects.
+    this.queue = this.queue.filter((ev) => ev.sim !== true);
+    this.projectiles = this.projectiles.filter((proj) => !proj.sim && !simIds.has(proj.ownerId));
+    this.pendingStrikes = this.pendingStrikes.filter((strike) => !strike.sim && !simIds.has(strike.sourceId));
+
+    for (const p of simPlayers) {
+      this.cancelSpecialTimers(p.id);
+      for (const [key, buf] of this.giftBuffers) {
+        if (buf.userId === p.userId || key.startsWith(`${p.userId}:`)) this.giftBuffers.delete(key);
+      }
+      this.removePlayer(p.userId);
+    }
+    this._events = this._events.filter((ev) => {
+      if (ev.sim) return false;
+      if (ev.id != null && simIds.has(ev.id)) return false;
+      if (ev.f != null && simIds.has(ev.f)) return false;
+      if (ev.by != null && simIds.has(ev.by)) return false;
+      if (ev.t === 'ann' && String(ev.text || '').includes('[SIM]')) return false;
+      return true;
+    });
+    if (simPlayers.length) this._dirty = true;
+  }
+
   removePlayer(userId) {
-    const p = this.players.get(userId);
+    const p = this.players.get(userId) || this.findPlayer({ userId });
     if (!p) return;
-    this.players.delete(userId);
+    this.players.delete(p.userId);
+    for (const [key, canonical] of this.playerKeys) if (canonical === p.userId) this.playerKeys.delete(key);
     this.byId.delete(p.id);
+    this.cancelSpecialTimers(p.id);
+    this.projectiles = this.projectiles.filter((proj) => proj.ownerId !== p.id && !(p.sim && proj.sim));
+    this.pendingStrikes = this.pendingStrikes.filter((strike) => strike.sourceId !== p.id && !(p.sim && strike.sim));
+    for (const [key, buf] of this.giftBuffers) {
+      if (buf.userId === p.userId || key.startsWith(`${p.userId}:`)) this.giftBuffers.delete(key);
+    }
     this.pushEvent({ t: 'pleave', id: p.id });
   }
 
@@ -535,16 +827,25 @@ export class GameServer extends EventEmitter {
   // ----------------------------------------------------------------
   beginMatchState() {
     for (const p of this.players.values()) {
+      // A persisted roster entry is offline until a real viewer event wakes it.
+      // It must not consume a team slot or appear in the next snapshot.
+      if (p.restored && !p.active) continue;
+      p.restored = false;
       p.damageMatch = 0;
       p.alive = true;
       p.hp = p.maxHp;
       p.shieldUntil = 0;
+      p.invulnerableUntil = this.now + 500;
       p.rateBoostUntil = 0;
       p.active = true;
+      p.respawnAt = 0;
       p.cooldownUntil = 0;
       placeInSpawn(this, p);
     }
+    this.cancelSpecialTimers();
     this.pendingStrikes.length = 0;
+    this.projectiles.length = 0;
+    this._combatLastNow = 0;
     this.pushEvent({ t: 'reset' });
   }
 
@@ -611,7 +912,11 @@ export class GameServer extends EventEmitter {
   }
 
   pushEvent(e) {
-    if (this._events.length < 220) this._events.push(e);
+    const realJoin = e?.t === 'pjoin' && e?.sim !== true;
+    // Never lose the identity/team payload of a real join under a flood. Flush
+    // the current batch first; snapshots alone do not carry player names.
+    if (realJoin && this._events.length >= 220) this.flushEvents();
+    if (this._events.length < 220 || realJoin) this._events.push(e);
   }
 
   pushDamageNumber(victimId, n) {
@@ -669,11 +974,14 @@ export class GameServer extends EventEmitter {
   // ----------------------------------------------------------------
   command(cmd, args = {}) {
     switch (cmd) {
-      case 'connectTiktok': return this.tiktok?.connect(args.username);
+      case 'connectTiktok': return this.tiktok?.connect(args.username, args.apiKey);
       case 'disconnectTiktok': this.tiktok?.disconnect('admin'); return true;
       case 'startMatch':
         if (this.match.phase === 'paused') this.matchMachine.resume();
-        else if (this.match.phase !== 'fighting') this.matchMachine.startFighting();
+        else if (this.match.phase !== 'fighting') {
+          if (this.match.phase === 'idle' || !this.match.number) this.matchMachine.newMatch();
+          this.matchMachine.startFighting();
+        }
         return true;
       case 'pauseMatch': return this.matchMachine.pause();
       case 'resumeMatch': return this.matchMachine.resume();
@@ -688,6 +996,7 @@ export class GameServer extends EventEmitter {
         for (const p of this.players.values()) {
           p.damageMatch = 0;
           p.kills = 0;
+          p.deaths = 0;
           p.damageTotal = 0;
           p.level = 1;
           p.likeTier = 0;
@@ -704,13 +1013,22 @@ export class GameServer extends EventEmitter {
         return true;
       case 'resetAll': {
         this.players.clear();
+        this.playerKeys.clear();
         this.byId.clear();
+        this.giftBuffers.clear();
+        this.likeStats.total = 0;
         this.queue.length = 0;
+        this.projectiles.length = 0;
+        this.cancelSpecialTimers();
+        this.pendingStrikes.length = 0;
+        this.simulatorRef?.clearPlayers();
+        this.tiktok?.resetEventState?.();
         resetIdCounter();
         this.applyMatchEndRules();
         this.match.kos = { red: 0, blue: 0 };
         this.match.damage = { red: 0, blue: 0 };
         this._dirty = true;
+        this.pushEvent({ t: 'resetAll' });
         this.pushEvent({ t: 'reset' });
         return true;
       }
@@ -727,13 +1045,18 @@ export class GameServer extends EventEmitter {
     const players = {};
     for (const [userId, p] of this.players) {
       players[userId] = {
-        uniqueId: p.uniqueId, nickname: p.nickname, team: p.team,
-        damageTotal: Math.round(p.damageTotal), kills: p.kills, level: p.level,
+        uniqueId: p.uniqueId, secUid: p.secUid || '', nickname: p.nickname, team: p.team,
+        damageTotal: Math.round(p.damageTotal), kills: p.kills, deaths: p.deaths || 0, level: p.level,
         likeTier: p.likeTier, giftTier: p.giftTier, likes: p.likes,
         likesSeenUpgrades: p.likesSeenUpgrades, diamonds: p.diamonds, sim: p.sim,
       };
     }
-    saveState({ players, portraitVersions: this.portraitVersions, savedAt: new Date().toISOString() });
+    saveState({
+      players,
+      playerKeys: Object.fromEntries(this.playerKeys),
+      portraitVersions: this.portraitVersions,
+      savedAt: new Date().toISOString(),
+    });
   }
 
   _restorePlayer(userId, rec) {
@@ -745,9 +1068,13 @@ export class GameServer extends EventEmitter {
       nickname: rec.nickname || rec.uniqueId,
       team: rec.team === 'blue' ? 'blue' : 'red',
       sim: !!rec.sim,
+      secUid: rec.secUid || '',
     });
+    p.restored = true;
+    p.active = false;
     p.damageTotal = Number(rec.damageTotal) || 0;
     p.kills = Number(rec.kills) || 0;
+    p.deaths = Number(rec.deaths) || 0;
     p.level = Number(rec.level) || 1;
     p.likeTier = Number(rec.likeTier) || 0;
     p.giftTier = Number(rec.giftTier) || 0;
@@ -759,11 +1086,13 @@ export class GameServer extends EventEmitter {
     placeInSpawn(this, p);
     this.players.set(String(userId), p);
     this.byId.set(p.id, p);
+    this.registerPlayerAliases(p);
     return true;
   }
 
   destroy() {
     this._shuttingDown = true;
+    this.cancelSpecialTimers();
     clearInterval(this._timer);
     clearInterval(this._saveTimer);
     clearInterval(this._statsTimer);

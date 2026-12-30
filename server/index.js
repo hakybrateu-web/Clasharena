@@ -17,7 +17,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
-import { config, ROOT_DIR } from './config.js';
+import { config, ROOT_DIR, DATA_DIR } from './config.js';
 import { GameServer } from './game.js';
 import { TikTokManager } from './tiktok.js';
 import { Simulator } from './simulator.js';
@@ -27,7 +27,6 @@ import { avatarStaticMiddleware } from './avatars.js';
 // anything else (3000 default) is used as-is.
 const PORT = config.get().server.port ?? 3000;
 const UPLOAD_DIR = path.join(ROOT_DIR, 'public', 'uploads');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
 const TIKTOK_USER_FILE = path.join(DATA_DIR, 'tiktok-username.json');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -109,7 +108,8 @@ tiktok.on('status', ({ state, message }) => {
   // and make sure the match is running.
   if (state === 'connected') {
     saveTiktokUser(tiktok.username);
-    if (simulator.running) {
+    const hasSimPlayers = [...game.players.values()].some((p) => p.sim);
+    if (simulator.running || hasSimPlayers) {
       simulator.stop();
       simulator.clearPlayers();
       game.pushAnnouncement('LIVE POKRENUT — DEMO GLEDAOCI UKLONJENI', 'match');
@@ -165,6 +165,7 @@ app.post('/api/config', authMiddleware, (req, res) => {
     delete patch.admin; // never allow remote PIN change via API
     const merged = config.update(patch);
     game.cfg = merged;
+    game.pushEvent({ t: 'cfg', cfg: config.publicView() });
     res.json({ ok: true, config: config.publicView() });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -195,10 +196,19 @@ app.post('/api/portrait/:team', authMiddleware, (req, res) => {
   res.json({ ok: true, version: game.portraitVersions[team] });
 });
 
+app.get('/api/admin/tiktok/diagnostics', authMiddleware, (req, res) => {
+  res.json({
+    at: new Date().toISOString(),
+    tiktok: tiktok.diagnosticsView(),
+    game: game.diagnosticsView(),
+    browserSockets: io.engine?.clientsCount || 0,
+  });
+});
+
 app.get('/api/state', authMiddleware, (req, res) => {
   const players = [...game.players.values()].map((p) => ({
     id: p.id, name: p.nickname, user: p.uniqueId, team: p.team, sim: p.sim,
-    dmg: Math.round(p.damageTotal), kills: p.kills, level: p.level,
+    dmg: Math.round(p.damageTotal), kills: p.kills, deaths: p.deaths || 0, level: p.level,
     tier: p.weaponTier, likes: p.likes, diamonds: p.diamonds,
     alive: p.alive, hp: Math.round(p.hp),
   }));
@@ -266,6 +276,10 @@ io.on('connection', (socket) => {
   socket.on('admin', ({ cmd, args, token } = {}, cb) => dispatchAdmin({ cmd, args, token }, cb));
 });
 
+function hasActiveRealPlayers() {
+  return [...game.players.values()].some((p) => p.active && !p.sim);
+}
+
 // Shared admin command dispatch — used by Socket.IO AND the plain-HTTP
 // fallback (POST /api/admin) so commands work through any proxy.
 function dispatchAdmin({ cmd, args, token } = {}, cb) {
@@ -280,7 +294,7 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
     }
     saveTiktokUser(username);
     if (game.match.phase === 'idle') game.command('startMatch');
-    tiktok.connect(username)
+    tiktok.connect(username, args?.apiKey)
       .then((r) => cb?.(r.ok
         ? { ok: true, state: r.state, username: tiktok.username }
         : { ok: false, state: r.state, error: r.error || r.friendly || `status: ${r.state}`, friendly: r.friendly }))
@@ -288,6 +302,9 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
     return;
   }
   if (cmd === 'demoStart') {
+    if (tiktok.state === 'connected' || hasActiveRealPlayers()) {
+      return cb?.({ error: 'DEMO ne može da se meša sa stvarnim gledaocima. Prvo zaustavi LIVE konekciju.' });
+    }
     simulator.start({ viewers: Math.min(120, Math.max(2, Number(args?.viewers) || 40)) });
     game.pushAnnouncement('DEMO MOD POKRENUT [SIM]', 'match');
     return cb?.({ ok: true, running: true });
@@ -307,11 +324,25 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
     let ok = true;
     switch (cmd) {
       case 'disconnectTiktok': saveTiktokUser(''); game.command('disconnectTiktok'); break;
+      case 'audio': {
+        const clamp = (v, fallback) => Math.max(0, Math.min(1, Number.isFinite(Number(v)) ? Number(v) : fallback));
+        const previous = config.get().audio || {};
+        const merged = config.update({
+          audio: {
+            music: args?.music == null ? previous.music !== false : !!args.music,
+            sfx: args?.sfx == null ? previous.sfx !== false : !!args.sfx,
+            musicVolume: clamp(args?.musicVolume, previous.musicVolume ?? 0.4),
+            sfxVolume: clamp(args?.sfxVolume, previous.sfxVolume ?? 0.9),
+          },
+        });
+        game.cfg = merged;
+        game.pushEvent({ t: 'cfg', cfg: config.publicView() });
+        break;
+      }
       case 'diagnose': {
         tiktok.diagnose().then((r) => cb?.(r)).catch((e) => cb?.({ error: e.message }));
         return;
       }
-      case 'disconnectTiktok': game.command('disconnectTiktok'); break;
       case 'startMatch': game.command('startMatch'); break;
       case 'pauseMatch': game.command('pauseMatch'); break;
       case 'resumeMatch': game.command('resumeMatch'); break;
@@ -319,6 +350,10 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
       case 'resetScores': game.command('resetScores'); break;
       case 'resetAll': game.command('resetAll'); break;
       case 'simStart':
+        if (tiktok.state === 'connected' || hasActiveRealPlayers()) {
+          cb?.({ error: 'SIMULACIJA ne može da se meša sa stvarnim gledaocima.' });
+          break;
+        }
         simulator.start(args || {});
         game.pushAnnouncement('SIMULACIJA POKRENUTA [SIM]', 'match');
         break;

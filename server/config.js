@@ -13,6 +13,16 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
+
+// Node 22 can load the documented local .env file without another dependency.
+// Existing process environment values take precedence over file values.
+const ENV_PATH = path.join(ROOT_DIR, '.env');
+if (fs.existsSync(ENV_PATH) && typeof process.loadEnvFile === 'function') {
+  try { process.loadEnvFile(ENV_PATH); } catch (err) {
+    console.error('[config] failed to load .env:', err.message);
+  }
+}
+
 export const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
 
 const DEFAULTS_PATH = path.join(ROOT_DIR, 'config', 'game.default.json');
