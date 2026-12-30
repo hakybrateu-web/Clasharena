@@ -55,11 +55,16 @@ const SFX = {
 
   // ---------------- lifecycle ----------------
   unlock() {
-    if (this.unlocked) return;
+    if (this.unlocked) {
+      // Mobile browsers can suspend the AudioContext between gestures.
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume?.().catch?.(() => {});
+      return;
+    }
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       this.ctx = new AC();
+      if (this.ctx.state === 'suspended') this.ctx.resume?.().catch?.(() => {});
       this.master = this.ctx.createGain();
       this.master.gain.value = 1;
       this.master.connect(this.ctx.destination);
@@ -74,7 +79,6 @@ const SFX = {
       this.sfxGain.connect(this.master);
       this.unlocked = true;
       this._loadAll();
-      this.startMusic();
     } catch (e) { /* no audio available */ }
   },
 
@@ -84,7 +88,7 @@ const SFX = {
     await Promise.all(Object.entries(FILES).map(async ([name, url]) => {
       if (this.buffers.has(name)) return;
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error(res.status);
         const arr = await res.arrayBuffer();
         this.buffers.set(name, await this.ctx.decodeAudioData(arr));
@@ -92,27 +96,74 @@ const SFX = {
         // leave absent - synth fallback covers it
       }
     }));
+    if (!this.buffers.has('music')) this.buffers.set('music', this._proceduralMusic());
     this._loading = false;
+    // Critical: buffers only exist NOW, so start music after loading.
+    this.startMusic();
+  },
+
+  /** Procedural war-drum + horn loop, used when Ogg cannot be decoded
+   *  (e.g. Safari/iOS which does not support Ogg Vorbis). */
+  _proceduralMusic() {
+    const sr = this.ctx.sampleRate;
+    const dur = 8;
+    const buf = this.ctx.createBuffer(1, sr * dur, sr);
+    const d = buf.getChannelData(0);
+    const beat = 0.5; // 120 BPM
+    for (let i = 0; i < d.length; i++) {
+      const t = i / sr;
+      let s = 0;
+      // taiko drum on every beat, accented on 1 and 3
+      const bt = t % beat;
+      const bIdx = Math.floor(t / beat) % 8;
+      if (bt < 0.45) {
+        const env = Math.exp(-bt * 11);
+        const f = (bIdx % 2 === 0 ? 86 : 72) * Math.exp(-bt * 6) + 38;
+        s += Math.sin(2 * Math.PI * f * bt) * env * (bIdx % 4 === 0 ? 0.55 : 0.34);
+        s += (Math.random() * 2 - 1) * Math.exp(-bt * 45) * 0.12;
+      }
+      // snare on off-beats
+      const ot = (t + beat / 2) % beat;
+      if (ot < 0.12 && bIdx % 2 === 1) s += (Math.random() * 2 - 1) * Math.exp(-ot * 32) * 0.10;
+      // war horn melody (minor pentatonic)
+      const notes = [110, 0, 130.81, 146.83, 0, 130.81, 98, 0];
+      const f0 = notes[bIdx];
+      if (f0) {
+        const env = Math.min(1, bt * 12) * Math.exp(-bt * 1.6);
+        s += (Math.sin(2 * Math.PI * f0 * t) * 0.6 + Math.sin(2 * Math.PI * f0 * 2 * t) * 0.25) * env * 0.14;
+      }
+      d[i] = Math.max(-0.95, Math.min(0.95, s));
+    }
+    return buf;
   },
 
   // ---------------- music / ambience ----------------
   startMusic() {
-    if (!this.unlocked || !this.ctx || this.musicSrc) return;
-    const music = this.buffers.get('music');
-    if (music) {
-      this.musicSrc = this.ctx.createBufferSource();
-      this.musicSrc.buffer = music;
-      this.musicSrc.loop = true;
-      this.musicSrc.connect(this.musicGain);
-      this.musicSrc.start();
+    if (!this.unlocked || !this.ctx) return;
+    if (this.ctx.state === 'suspended') this.ctx.resume?.().catch?.(() => {});
+    if (!this.musicSrc) {
+      const music = this.buffers.get('music');
+      if (music) {
+        try {
+          this.musicSrc = this.ctx.createBufferSource();
+          this.musicSrc.buffer = music;
+          this.musicSrc.loop = true;
+          this.musicSrc.connect(this.musicGain);
+          this.musicSrc.start();
+        } catch (e) { this.musicSrc = null; }
+      }
     }
-    const crowd = this.buffers.get('crowd');
-    if (crowd) {
-      this.ambSrc = this.ctx.createBufferSource();
-      this.ambSrc.buffer = crowd;
-      this.ambSrc.loop = true;
-      this.ambSrc.connect(this.ambGain);
-      this.ambSrc.start();
+    if (!this.ambSrc) {
+      const crowd = this.buffers.get('crowd');
+      if (crowd) {
+        try {
+          this.ambSrc = this.ctx.createBufferSource();
+          this.ambSrc.buffer = crowd;
+          this.ambSrc.loop = true;
+          this.ambSrc.connect(this.ambGain);
+          this.ambSrc.start();
+        } catch (e) { this.ambSrc = null; }
+      }
     }
   },
 

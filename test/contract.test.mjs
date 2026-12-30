@@ -110,10 +110,11 @@ test('real commander portraits are shipped and wired into the HUD', () => {
   assert.equal(cfg.teams.blue.name, 'VUCIC');
 });
 
-test('stream view hides operator controls; admin view is opt-in', () => {
+test('operator controls visible by default; stream view is opt-in', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  assert.ok(/admin=1/.test(html), 'admin view gated by ?admin=1');
-  assert.ok(/demoBtn.*adminBtn|demoBtn', 'adminBtn'/.test(html) || /\['demoBtn', 'adminBtn', 'ttBtn', 'netChip'\]/.test(html), 'operator controls hidden in stream view');
+  assert.ok(/stream=1/.test(html), 'clean stream view gated by ?stream=1');
+  assert.ok(/\['demoBtn', 'adminBtn', 'ttBtn', 'netChip', 'ttBox', 'ttBackdrop'\]/.test(html), 'operator controls hidden only in stream view');
+  assert.ok(!/ADMIN_VIEW\s*=\s*\/\[\?&#\]admin=1/.test(html), 'buttons are not hidden by default');
   const server = fs.readFileSync(path.join(ROOT, 'server', 'index.js'), 'utf8');
   assert.ok(/DEMO GLEDAOCI UKLONJENI/.test(server), 'demo bots removed when real LIVE connects');
 });

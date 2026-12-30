@@ -3,7 +3,7 @@
 // power leaderboard, gift legend, match results overlay.
 // ------------------------------------------------------------------
 
-import { makePanel, makeCircle, makeRing } from './textures.js?v=26';
+import { makePanel, makeCircle, makeRing } from './textures.js?v=27';
 
 const FONT = 'Russo One, Arial, sans-serif';
 

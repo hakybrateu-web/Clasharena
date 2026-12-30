@@ -27,7 +27,25 @@ import { avatarStaticMiddleware } from './avatars.js';
 // anything else (3000 default) is used as-is.
 const PORT = config.get().server.port ?? 3000;
 const UPLOAD_DIR = path.join(ROOT_DIR, 'public', 'uploads');
+const DATA_DIR = path.join(ROOT_DIR, 'data');
+const TIKTOK_USER_FILE = path.join(DATA_DIR, 'tiktok-username.json');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function loadSavedTiktokUser() {
+  try {
+    if (fs.existsSync(TIKTOK_USER_FILE)) {
+      const u = String(JSON.parse(fs.readFileSync(TIKTOK_USER_FILE, 'utf8')).username || '').trim();
+      if (u) return u;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+function saveTiktokUser(username) {
+  try {
+    fs.writeFileSync(TIKTOK_USER_FILE, JSON.stringify({ username: String(username || '').trim() }));
+  } catch { /* ignore */ }
+}
 
 const app = express();
 app.use(express.json({ limit: '6mb' }));
@@ -87,10 +105,18 @@ game.simulatorRef = simulator;
 tiktok.on('status', ({ state, message }) => {
   console.log(`[tiktok] ${state}: ${message}`);
   // A real LIVE just started → stop demo bots so they never mix with
-  // real viewers (spec: demo entities are removed, real data untouched).
-  if (state === 'connected' && simulator.running) {
-    simulator.stop();
-    game.pushAnnouncement('LIVE POKRENUT — DEMO GLEDAOCI UKLONJENI', 'match');
+  // real viewers (spec: demo entities are removed, real data untouched),
+  // and make sure the match is running.
+  if (state === 'connected') {
+    saveTiktokUser(tiktok.username);
+    if (simulator.running) {
+      simulator.stop();
+      simulator.clearPlayers();
+      game.pushAnnouncement('LIVE POKRENUT — DEMO GLEDAOCI UKLONJENI', 'match');
+    } else {
+      game.pushAnnouncement(`TIKTOK LIVE POVEZAN: @${tiktok.username}`, 'match');
+    }
+    if (game.match.phase === 'idle') game.command('startMatch');
   }
 });
 
@@ -243,7 +269,24 @@ io.on('connection', (socket) => {
 // Shared admin command dispatch — used by Socket.IO AND the plain-HTTP
 // fallback (POST /api/admin) so commands work through any proxy.
 function dispatchAdmin({ cmd, args, token } = {}, cb) {
-  // ---- public demo controls: affect ONLY the built-in simulator ----
+  // ---- public controls: username connect + built-in simulator ----
+  // Connecting a TikTok username requires no PIN: the operator types the
+  // username on the game screen and the LIVE connection starts immediately.
+  if (cmd === 'connectTiktok') {
+    const username = String(args?.username || '').trim();
+    if (!username) {
+      cb?.({ error: 'Unesi TikTok korisničko ime (bez @)' });
+      return;
+    }
+    saveTiktokUser(username);
+    if (game.match.phase === 'idle') game.command('startMatch');
+    tiktok.connect(username)
+      .then((r) => cb?.(r.ok
+        ? { ok: true, state: r.state, username: tiktok.username }
+        : { ok: false, state: r.state, error: r.error || r.friendly || `status: ${r.state}`, friendly: r.friendly }))
+      .catch((e) => cb?.({ ok: false, error: e.message }));
+    return;
+  }
   if (cmd === 'demoStart') {
     simulator.start({ viewers: Math.min(120, Math.max(2, Number(args?.viewers) || 40)) });
     game.pushAnnouncement('DEMO MOD POKRENUT [SIM]', 'match');
@@ -251,6 +294,7 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
   }
   if (cmd === 'demoStop') {
     simulator.stop();
+    if (args?.clear) simulator.clearPlayers();
     game.pushAnnouncement('DEMO MOD ZAUSTAVLJEN [SIM]', 'match');
     return cb?.({ ok: true, running: false });
   }
@@ -262,16 +306,7 @@ function dispatchAdmin({ cmd, args, token } = {}, cb) {
   try {
     let ok = true;
     switch (cmd) {
-      case 'connectTiktok': {
-        if (!args?.username || !String(args.username).trim()) {
-          cb?.({ error: 'Unesi TikTok korisničko ime (bez @)' });
-          return;
-        }
-        tiktok.connect(String(args.username))
-          .then((r) => cb?.(r.ok ? { ok: true, state: r.state } : { error: r.error || `status: ${r.state}` }))
-          .catch((e) => cb?.({ error: e.message }));
-        return;
-      }
+      case 'disconnectTiktok': saveTiktokUser(''); game.command('disconnectTiktok'); break;
       case 'diagnose': {
         tiktok.diagnose().then((r) => cb?.(r)).catch((e) => cb?.({ error: e.message }));
         return;
@@ -324,8 +359,10 @@ httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`  Game:     http://localhost:${bound}/`);
   console.log(`  Admin:    http://localhost:${bound}/admin/  (PIN: ${config.get().admin.pin})`);
   console.log('==========================================================');
-  if (process.env.TIKTOK_USERNAME) {
-    tiktok.connect(process.env.TIKTOK_USERNAME).catch((e) => console.error('[tiktok]', e.message));
+  const bootUser = process.env.TIKTOK_USERNAME || loadSavedTiktokUser();
+  if (bootUser) {
+    console.log(`[tiktok] auto-connecting saved username @${bootUser}`);
+    tiktok.connect(bootUser).catch((e) => console.error('[tiktok]', e.message));
   }
   if (process.env.SIM_AUTO === '1' || config.get().simulator.autoStart) {
     simulator.start({ viewers: config.get().simulator.autoViewers || 60 });

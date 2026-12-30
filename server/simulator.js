@@ -67,6 +67,15 @@ export class Simulator {
     this._timer = null;
   }
 
+  /** Remove all [SIM] fighters (used when DEMO is turned off or real LIVE starts).
+   *  Real TikTok viewers are never touched. */
+  clearPlayers() {
+    for (const p of [...this.game.players.values()]) {
+      if (p.sim) this.game.removePlayer(p.userId);
+    }
+    this.simUsers.clear();
+  }
+
   step() {
     const game = this.game;
     const P = this.params;

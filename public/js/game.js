@@ -5,12 +5,12 @@
 // plays effects.
 // ------------------------------------------------------------------
 
-import { FxLayer } from './fx.js?v=26';
-import { Hud } from './ui.js?v=26';
-import SFX from './sfx.js?v=26';
+import { FxLayer } from './fx.js?v=27';
+import { Hud } from './ui.js?v=27';
+import SFX from './sfx.js?v=27';
 import {
   makeRing, makeGlow, makeCrown, buildAvatarDisc, makeCircle,
-} from './textures.js?v=26';
+} from './textures.js?v=27';
 
 const W = 1080;
 const H = 1920;
@@ -581,6 +581,9 @@ class BattleScene extends Phaser.Scene {
       }
       case 'tt': {
         this.hud.updateViewers({ state: ev.state, username: ev.username, viewerCount: ev.vc });
+        window.dispatchEvent(new CustomEvent('svv-tiktok-status', {
+          detail: { state: ev.state, username: ev.username || '', viewerCount: ev.vc || 0, msg: ev.msg || '' },
+        }));
         break;
       }
       case 'phase': {
@@ -873,84 +876,140 @@ window.addEventListener('DOMContentLoaded', () => {
   // Universal admin command: Socket.IO when connected, plain HTTP otherwise —
   // so DEMO works even when a proxy blocks socket.io entirely.
   window.svvAdminCmd = (cmd, args, cb) => {
+    const payload = { cmd, args: args || {} };
+    const token = localStorage.getItem('svv_token');
+    if (token) payload.token = token;
     const scene = window.__game?.scene?.scenes?.[0];
     const sock = scene?.socket;
-    if (sock?.connected) {
-      sock.emit('admin', { cmd, args: args || {} }, (r) => cb?.(r));
-      return;
-    }
-    fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cmd, args: args || {} }),
-    }).then((r) => r.json()).then((r) => cb?.(r)).catch(() => cb?.({ error: 'offline' }));
+    const send = () => {
+      if (sock?.connected) {
+        sock.emit('admin', payload, (r) => cb?.(r));
+        return;
+      }
+      fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then((r) => r.json()).then((r) => cb?.(r)).catch(() => cb?.({ error: 'offline' }));
+    };
+    send();
   };
   if (demoBtn) demoBtn.addEventListener('click', () => {
     SFX.unlock();
     SFX.uiClick();
     const cmd = demoBtn.classList.contains('active') ? 'demoStop' : 'demoStart';
-    window.svvAdminCmd(cmd, { viewers: 40 });
-    setDemoState(cmd === 'demoStart');
+    window.svvAdminCmd(cmd, cmd === 'demoStop' ? { clear: true } : { viewers: 40 }, (r) => {
+      if (!r?.error) setDemoState(cmd === 'demoStart');
+    });
   });
 
-  // ---- on-page TikTok connect (plain HTTP, no panel needed) ----
+  // ---- on-page TikTok connect: just username -> auto LIVE + auto start ----
   const ttBtn = document.getElementById('ttBtn');
   const ttBox = document.getElementById('ttBox');
+  const ttBackdrop = document.getElementById('ttBackdrop');
+  const ttUser2 = document.getElementById('ttUser2');
   const ttGo = document.getElementById('ttGo');
   const ttClose = document.getElementById('ttClose');
   const ttMsg2 = document.getElementById('ttMsg2');
+  const sndHint = document.getElementById('sndHint');
+
+  const setTtBox = (open) => {
+    if (ttBox) ttBox.hidden = !open;
+    if (ttBackdrop) ttBackdrop.hidden = !open;
+    if (sndHint && !sndHint.hidden) sndHint.style.opacity = open ? '0' : '';
+    if (open) setTimeout(() => ttUser2?.focus(), 120);
+  };
   const friendlyErr = (m) => {
     const s = String(m || '');
-    if (/NIJE LIVE|UserOffline|not.*live|FetchIsLive/i.test(s)) return 'Kanal trenutno NIJE LIVE. Pokreni LIVE strim — server proba svakih 15s.';
+    if (/NIJE LIVE|UserOffline|not.*live|FetchIsLive|waiting/i.test(s)) return 'Kanal još NIJE LIVE — server automatski proverava svakih 15s i uključuje igru čim kreneš.';
     if (/SignError|euler|403|quota/i.test(s)) return 'TikTok potpisivanje blokirano. Besplatan ključ na eulerstream.com → .env → API_KEY= → restart.';
-    if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|Room ID|fetchRoomId/i.test(s)) return 'Server ne može da priđe TikTok servisima (firewall/VPN/internet).';
+    if (/ENOTFOUND|TLS|network|socket|ETIMEDOUT|ECONNRESET|Room ID|fetchRoomId/i.test(s)) return 'Server ne može da priđe TikTok servisima (firewall/VPN/internet).';
     if (/EnterRoom/i.test(s)) return 'Ne mogu da uđem u sobu. Proveri da je kanal zaista LIVE.';
-    return s.slice(0, 140);
+    return s.slice(0, 160);
   };
+
+  // Prefill last used username
+  try {
+    const saved = localStorage.getItem('svv_tt_user');
+    if (saved && ttUser2) ttUser2.value = saved;
+  } catch (e) { /* ignore */ }
+
+  const doConnect = async () => {
+    const username = (ttUser2?.value || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?tiktok\.com\/@?/i, '').split('/')[0];
+    if (!username) {
+      if (ttMsg2) { ttMsg2.textContent = 'Unesi TikTok korisničko ime!'; ttMsg2.style.color = '#ff3b4e'; }
+      ttUser2?.focus();
+      return;
+    }
+    SFX.unlock();
+    SFX.uiClick();
+    try { localStorage.setItem('svv_tt_user', username); } catch (e) { /* ignore */ }
+    if (ttGo) { ttGo.disabled = true; ttGo.textContent = 'SPOJ...'; }
+    if (ttMsg2) { ttMsg2.textContent = 'Povezujem se na @' + username + '...'; ttMsg2.style.color = '#8fa3c8'; }
+    try {
+      const resp = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd: 'connectTiktok', args: { username } }),
+      });
+      const d = await resp.json();
+      const f = friendlyErr(d.error || d.friendly);
+      if (d.ok) {
+        if (ttMsg2) { ttMsg2.textContent = `POVEZANO ✓ @${username} — gledaoci automatski ulaze u arenu.`; ttMsg2.style.color = '#43e97b'; }
+        if (ttBtn) ttBtn.textContent = `📡 LIVE @${username}`;
+        setTimeout(() => setTtBox(false), 1400);
+      } else {
+        const waiting = /NIJE LIVE|waiting/i.test(String(d.state || '') + ' ' + f);
+        if (ttMsg2) { ttMsg2.textContent = f; ttMsg2.style.color = waiting ? '#ffd23b' : '#ff3b4e'; }
+        if (waiting && ttBtn) ttBtn.textContent = `📡 ČEKAM @${username}`;
+        // Waiting for LIVE is normal — close the dialog so the arena is visible
+        // while the backend keeps polling every 15s.
+        if (waiting) setTimeout(() => setTtBox(false), 2600);
+      }
+    } catch (e) {
+      if (ttMsg2) { ttMsg2.textContent = 'Greška mreže — pokušaj ponovo.'; ttMsg2.style.color = '#ff3b4e'; }
+    } finally {
+      if (ttGo) { ttGo.disabled = false; ttGo.textContent = 'SPOJI SE'; }
+    }
+  };
+
   if (ttBtn && ttBox) {
-    ttBtn.addEventListener('click', () => { SFX.unlock(); SFX.uiClick(); ttBox.hidden = !ttBox.hidden; });
-    ttClose?.addEventListener('click', () => { ttBox.hidden = true; });
-    ttGo?.addEventListener('click', async () => {
-      const username = (document.getElementById('ttUser2')?.value || '').trim().replace(/^@/, '');
-      const pin = (document.getElementById('ttPin2')?.value || localStorage.getItem('svv_pin') || '1234').trim();
-      if (!username) {
-        ttMsg2.textContent = 'Unesi TikTok korisničko ime!';
-        ttMsg2.style.color = '#ff3b4e';
-        return;
-      }
-      ttMsg2.textContent = 'Povezujem se na @' + username + '...';
-      ttMsg2.style.color = '#8fa3c8';
-      try {
-        let token = localStorage.getItem('svv_token');
-        if (!token) {
-          const lr = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
-          const lj = await lr.json();
-          if (lj.token) {
-            token = lj.token;
-            localStorage.setItem('svv_token', token);
-            localStorage.setItem('svv_pin', pin);
-          } else {
-            ttMsg2.textContent = 'Pogrešan PIN! (podrazumevano: 1234)';
-            ttMsg2.style.color = '#ff3b4e';
-            return;
-          }
-        }
-        const resp = await fetch('/api/admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: 'connectTiktok', args: { username }, token }) });
-        const d = await resp.json();
-        if (d.ok) {
-          ttMsg2.textContent = `POVEZANO ✓ @${username} — gledaoci automatski ulaze u arenu.`;
-          ttMsg2.style.color = '#43e97b';
+    ttBtn.addEventListener('click', () => { SFX.unlock(); SFX.uiClick(); setTtBox(ttBox.hidden); });
+    ttClose?.addEventListener('click', () => { SFX.uiClick(); setTtBox(false); });
+    ttBackdrop?.addEventListener('click', () => setTtBox(false));
+    ttGo?.addEventListener('click', doConnect);
+    ttUser2?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doConnect(); } });
+    // Open the connect box on load when no LIVE connection is active yet,
+    // so the operator only has to type the username.
+    fetch('/api/feed?cfg=1&seq=0', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        const st = d?.tiktok?.state;
+        if (st !== 'connected' && st !== 'connecting' && st !== 'waiting') {
+          setTtBox(true);
         } else {
-          const f = friendlyErr(d.error);
-          ttMsg2.textContent = f;
-          ttMsg2.style.color = /NIJE LIVE/.test(f) ? '#ffd23b' : '#ff3b4e';
+          if (d?.tiktok?.username && ttBtn) {
+            ttBtn.textContent = st === 'connected' ? `📡 LIVE @${d.tiktok.username}` : `📡 ČEKAM @${d.tiktok.username}`;
+          }
+          setTtBox(false);
         }
-      } catch (e) {
-        ttMsg2.textContent = 'Greška mreže — pokušaj ponovo.';
-        ttMsg2.style.color = '#ff3b4e';
-      }
-    });
+      })
+      .catch(() => setTtBox(true));
   }
+
+  // Keep button label and dialog synced with real backend status events
+  window.addEventListener('svv-tiktok-status', (e) => {
+    const d = e.detail || {};
+    if (ttBtn) {
+      if (d.state === 'connected') ttBtn.textContent = `📡 LIVE @${d.username || ''}`;
+      else if (d.state === 'waiting' || d.state === 'connecting') ttBtn.textContent = `📡 ČEKAM @${d.username || ''}`;
+      else ttBtn.textContent = '📡 TIKTOK';
+    }
+    if (d.state === 'connected' && ttBox && !ttBox.hidden) {
+      if (ttMsg2) { ttMsg2.textContent = `POVEZANO ✓ @${d.username}`; ttMsg2.style.color = '#43e97b'; }
+      setTimeout(() => setTtBox(false), 1400);
+    }
+  });
 
   const start = () => {
     new Phaser.Game({

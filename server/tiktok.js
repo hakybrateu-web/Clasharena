@@ -230,8 +230,9 @@ export class TikTokManager extends EventEmitter {
       this.state = 'error';
       this.emitStatus(`Konekcija neuspešna: ${this.friendlyError(msg)}`);
       if (this.stopped) return false;
-      if (first && /UserOfflineError|not.*live|FetchIsLive/i.test(msg)) {
-        // Not live yet -> keep polling quietly, do NOT burn reconnect attempts.
+      // Not live yet -> keep polling indefinitely, never give up waiting for
+      // the operator to start their LIVE stream. Do NOT burn reconnect attempts.
+      if (/UserOfflineError|not.*live|FetchIsLive|Offline/i.test(msg)) {
         this.state = 'waiting';
         this.emitStatus('Kanal nije LIVE — čekam početak strima (provera na 15s)');
         this._reconnectTimer = setTimeout(() => {
@@ -246,13 +247,8 @@ export class TikTokManager extends EventEmitter {
 
   scheduleReconnect(reason) {
     if (this.stopped) return;
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.state = 'error';
-      this.emitStatus(`Gave up reconnecting (${reason}). Press CONNECT to retry.`);
-      return;
-    }
-    const wait = Math.min(30000, 1000 * Math.pow(2, this.reconnectAttempts++));
-    this.emitStatus(`Reconnect attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${wait / 1000}s`);
+    const wait = Math.min(30000, 1000 * Math.pow(2, Math.min(this.reconnectAttempts++, 5)));
+    this.emitStatus(`Pokušaj ponovnog povezivanja za ${wait / 1000}s (${reason.slice(0, 80)})`);
     this._reconnectTimer = setTimeout(() => {
       if (!this.stopped) this._connect(false).catch(() => {});
     }, wait);
