@@ -22,7 +22,9 @@ gde internet nije ograničen.
 
 1. Pushuj ovaj repozitorijum na svoj GitHub (već je na `hakybrateu-web/Clasharena`).
 2. Otvori <https://dashboard.render.com/> → **New + → Web Service** → poveži repo.
-   `render.yaml` u korenu već podešava sve (`npm ci`, `npm start`, port).
+   `render.yaml` u korenu već podešava sve (`npm ci`, `npm start`, port), a u repou
+   postoji i `Dockerfile` ako Render u dashboardu izabere **Docker** kao environment
+   (tada sam koristi `Dockerfile` i `PORT` promenljivu koju Render dodeljuje).
 3. Po želji dodaj env promenljive:
    - `ADMIN_PIN` — PIN za `/admin/` (podrazumevano `1234`)
    - `TIKTOK_USERNAME` — tvoj TikTok username (bez `@`), auto-konekcija pri startu
