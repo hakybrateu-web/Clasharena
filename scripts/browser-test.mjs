@@ -103,6 +103,7 @@ try {
       avatarScaleErrors: [...scene.views.values()]
         .filter((v) => v.disc.frame?.width && Math.abs(v.disc.displayWidth - v.radius * 2) > 1)
         .map((v) => `${v.id}:${v.disc.displayWidth}/${v.radius * 2}`),
+      leaderboardAvatars: document.querySelectorAll('#lbRows .avatar img[src]').length,
       status: scene.hud.statusLine.text,
     };
   });
@@ -110,6 +111,27 @@ try {
   check('server combat is advancing', (stats.damage.red || 0) + (stats.damage.blue || 0) > 0, JSON.stringify(stats.damage));
   check('avatar/fallback textures built', stats.avatarTextures + stats.fallbackTextures > 0, `avatars=${stats.avatarTextures}, fallbacks=${stats.fallbackTextures}`);
   check('avatar display size matches fighter radius', stats.avatarScaleErrors.length === 0, stats.avatarScaleErrors.slice(0, 5).join(', '));
+  check('leaderboard renders circular avatar images', stats.leaderboardAvatars > 0, `images=${stats.leaderboardAvatars}`);
+  const feedAvatar = await page.evaluate(() => {
+    const src = document.querySelector('#lbRows .avatar img[src]')?.getAttribute('src') || '';
+    window.svvLiveFeed('AVATAR FEED TEST', src, 'blue');
+    const avatar = window.svvDock.feedAvatar;
+    return { src, feedSrc: avatar.image.getAttribute('src'), team: avatar.wrap.classList.contains('blue') };
+  });
+  check('LIVE notification reuses the same avatar and team frame', !!feedAvatar.src && feedAvatar.feedSrc === feedAvatar.src && feedAvatar.team, JSON.stringify(feedAvatar));
+  await page.evaluate(() => {
+    const src = document.querySelector('#lbRows .avatar img[src]')?.getAttribute('src') || '';
+    window.svvLiveFeed('FAILED AVATAR TEST', src, 'red');
+    // Exercise the same error handler without generating an expected network
+    // 404 that would be confused with an application runtime error.
+    window.svvDock.feedAvatar.image.dispatchEvent(new Event('error'));
+  });
+  await page.waitForTimeout(250);
+  const fallback = await page.evaluate(() => ({
+    imageHidden: window.svvDock.feedAvatar.image.style.display === 'none',
+    initialsVisible: window.svvDock.feedAvatar.fallback.style.display !== 'none',
+  }));
+  check('failed avatar keeps a clean initials fallback', fallback.imageHidden && fallback.initialsVisible, JSON.stringify(fallback));
   check('match status is complete', stats.status === 'BORBA U TOKU', stats.status);
   check('headless canvas remains responsive', stats.fps >= 20, `fps=${stats.fps} (not a device FPS claim)`);
 

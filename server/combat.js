@@ -7,6 +7,7 @@
 // ------------------------------------------------------------------
 
 import { levelForDamage } from './players.js';
+import { clientAvatarUrl } from './avatars.js';
 
 const GRID_CELL = 170;
 const PROJECTILE_RADIUS = 12;
@@ -141,7 +142,12 @@ export function applyDamage(engine, attacker, victim, amount, opts = {}) {
     victim.respawnAt = engine.now + engine.cfg.combat.respawnDelaySec * 1000;
     // `kos` is a team kill score, not a team-death counter.
     if (attacker && attacker.team !== victim.team) engine.match.kos[attacker.team] += 1;
-    engine.pushEvent({ t: 'kill', id: victim.id, x: Math.round(victim.x), y: Math.round(victim.y), by: attacker ? attacker.id : 0 });
+    engine.pushEvent({
+      t: 'kill', id: victim.id, x: Math.round(victim.x), y: Math.round(victim.y),
+      by: attacker ? attacker.id : 0, name: victim.nickname, team: victim.team,
+      avatar: clientAvatarUrl(victim), byName: attacker?.nickname || null,
+      byAvatar: clientAvatarUrl(attacker), byTeam: attacker?.team || null,
+    });
     if (attacker) attacker.kills += 1;
     if (attacker && engine.cfg.combat.koHeal) {
       attacker.hp = Math.min(attacker.maxHp, attacker.hp + engine.cfg.combat.koHeal);
@@ -339,7 +345,10 @@ export function combatTick(engine) {
         p.y = p.spawnY;
         p.cooldownUntil = now + 400;
         pickWanderTarget(engine, p);
-        engine.pushEvent({ t: 'respawn', id: p.id, x: Math.round(p.x), y: Math.round(p.y) });
+        engine.pushEvent({
+          t: 'respawn', id: p.id, x: Math.round(p.x), y: Math.round(p.y),
+          avatar: clientAvatarUrl(p), name: p.nickname, team: p.team,
+        });
       }
     }
     engine.grid = buildGrid([...engine.players.values()]);

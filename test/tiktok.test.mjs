@@ -173,6 +173,25 @@ test('a newly learned identity alias does not create a second join', async (t) =
   assert.equal(m.stats.joinsAccepted, 1);
 });
 
+test('a late profile picture is merged without a duplicate viewer join', async (t) => {
+  FakeConnection.instances.length = 0;
+  const m = manager();
+  const events = [];
+  m.on('event', (event) => events.push(event));
+  t.after(() => m.disconnect());
+  await m.connect('alice');
+  const connection = FakeConnection.instances.at(-1);
+  connection.emit(WebcastEvent.MEMBER, {
+    user: { id: '42', displayId: 'bob', nickname: 'bob', secUid: 'sec-42' },
+  });
+  connection.emit(WebcastEvent.CHAT, { user: protoUser(), content: 'hello' });
+  const joins = events.filter((event) => event.kind === 'join');
+  assert.equal(joins.length, 2);
+  assert.equal(joins[1].aliasOnly, true);
+  assert.equal(joins[1].user.avatarUrl, 'https://img.example/avatar.jpg');
+  assert.equal(m.stats.joinsAccepted, 1);
+});
+
 test('optional Euler key is forwarded only when supplied', async (t) => {
   FakeConnection.instances.length = 0;
   const m = manager();

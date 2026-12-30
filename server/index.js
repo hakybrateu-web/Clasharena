@@ -21,7 +21,7 @@ import { config, ROOT_DIR, DATA_DIR } from './config.js';
 import { GameServer } from './game.js';
 import { TikTokManager } from './tiktok.js';
 import { Simulator } from './simulator.js';
-import { avatarStaticMiddleware } from './avatars.js';
+import { avatarStaticMiddleware, clientAvatarUrl } from './avatars.js';
 
 // PORT=0 means "pick an ephemeral port" (used by the test-suite);
 // anything else (3000 default) is used as-is.
@@ -207,7 +207,8 @@ app.get('/api/admin/tiktok/diagnostics', authMiddleware, (req, res) => {
 
 app.get('/api/state', authMiddleware, (req, res) => {
   const players = [...game.players.values()].map((p) => ({
-    id: p.id, name: p.nickname, user: p.uniqueId, team: p.team, sim: p.sim,
+    id: p.id, name: p.nickname, user: p.uniqueId, userId: p.userId, team: p.team, sim: p.sim,
+    avatar: clientAvatarUrl(p),
     dmg: Math.round(p.damageTotal), kills: p.kills, deaths: p.deaths || 0, level: p.level,
     tier: p.weaponTier, likes: p.likes, diamonds: p.diamonds,
     alive: p.alive, hp: Math.round(p.hp),
@@ -257,11 +258,11 @@ io.on('connection', (socket) => {
     },
     counts: game.teamCounts(),
     players: [...game.players.values()].filter((p) => p.active).map((p) => ({
-      id: p.id, name: p.nickname, user: p.uniqueId, team: p.team, sim: p.sim,
+      id: p.id, name: p.nickname, user: p.uniqueId, userId: p.userId, team: p.team, sim: p.sim,
       lvl: p.level, dmg: Math.round(p.damageTotal), tier: p.weaponTier,
       r: Math.round(p.sizeForLevel(config.get())),
       x: Math.round(p.x), y: Math.round(p.y), hp: Math.round((p.hp / p.maxHp) * 100),
-      avatar: p.avatarFile || p.avatarUrl || null,
+      avatar: clientAvatarUrl(p),
     })),
     portraitVersions: { ...game.portraitVersions },
     tiktok: tiktok.statusView(),

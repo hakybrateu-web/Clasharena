@@ -78,9 +78,12 @@ sleeps, tap the screen to wake the connection.
 - Reduce max players per team (admin → *Max igrača po timu*).
 
 **Avatars not showing**
-Avatars are downloaded by the server from TikTok's CDN. If TikTok blocks the
-server's IP, players keep the fallback team disc. Reconnect TikTok; avatars
-retry on the next join. Check `data/avatars/` for downloaded files.
+The server downloads only validated HTTPS TikTok/ByteDance CDN images and
+serves a 128×128 WebP from `/avatars/`. If TikTok blocks the server's IP or an
+image expires/fails, the circular initials/team fallback remains visible and
+the server retries with backoff; gameplay is not blocked. Check the server log
+and `data/avatars/` for cached files. A changed image path is refreshed; a
+missing local file produces a clean fallback rather than a broken image.
 
 ## Admin panel
 
@@ -109,12 +112,14 @@ and point `DATA_DIR` to it. "RESTART MATCH" and "RESET SVEGA" intentionally
 wipe match state — check which button you pressed.
 
 **High memory**
-Each cached avatar is kept on disk (not RAM). If `data/avatars` grows very
-large after many shows, delete old files — players re-download on demand.
+Avatar originals are size/byte limited and converted to small WebP files on
+disk; browser source textures and download queues are bounded. If
+`data/avatars` grows very large after many shows, delete old files — players
+re-download on demand.
 
 ## Still stuck?
 
-Run `npm test` (the current suite has 48 tests) and `npm run stress` — if those
+Run `npm test` (the current suite has 58 tests) and `npm run stress` — if those
 pass on your machine, the engine is healthy and the issue is connectivity/config.
 Check the server console; every TikTok state change and every ingest error is
 logged. Mocked connector tests and simulated-viewer stress runs do not prove

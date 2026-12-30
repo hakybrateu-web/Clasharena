@@ -34,11 +34,12 @@ test('every server event type has a client handler', () => {
 test('snapshot rows carry all fields the client interpolates', () => {
   const gameSrc = read('server', 'game.js');
   const clientSrc = read('public', 'js', 'game.js');
-  // server pushes [id,x,y,hp,radius,tier,flags]
+  // server pushes movement fields plus avatar/name/user/team/sim/level metadata
   assert.ok(gameSrc.includes('p.weaponTier'), 'snapshot includes weapon tier');
   assert.ok(gameSrc.includes('sizeForLevel'), 'snapshot includes radius');
-  // client reads row[0..6]
-  for (const i of [0, 1, 2, 3, 4, 5, 6]) {
+  assert.ok(gameSrc.includes('clientAvatarUrl(p)'), 'snapshot includes cached avatar identity');
+  // client reads row[0..12]
+  for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
     assert.ok(clientSrc.includes(`row[${i}]`), `client reads row[${i}]`);
   }
 });

@@ -75,6 +75,14 @@
   .toast.err { background: var(--red); }
   .portraitPrev { width: 64px; height: 64px; border-radius: 50%; object-fit: cover;
     border: 2px solid var(--line); }
+  .player-line { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+  .player-line > span:last-child { min-width: 0; }
+  .player-avatar { position: relative; width: 30px; height: 30px; flex: none;
+    border-radius: 50%; overflow: hidden; border: 2px solid var(--red); background: #7a1220; }
+  .player-avatar.blue { border-color: var(--blue); background: #122a5a; }
+  .player-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .player-avatar-fallback { position: absolute; inset: 0; display: flex; align-items: center;
+    justify-content: center; color: #fff; font-size: 11px; font-weight: 700; }
   #loginBox { max-width: 340px; margin: 18vh auto; }
   footer { text-align: center; color: #556; font-size: 11px; padding: 12px; }
 </style>
@@ -296,6 +304,23 @@ const SP = ['','missile','bulletstorm','thunder','tornado','firelotus','meteor',
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function safeAvatarUrl(value) {
+  const src = String(value || '');
+  if (/^\/avatars\/[a-zA-Z0-9_.-]+$/.test(src)) return src;
+  if (/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/=]+$/i.test(src)) return src;
+  return '';
+}
+
+function playerAvatarHtml(player) {
+  const team = player.team === 'blue' ? 'blue' : 'red';
+  const name = String(player.name || player.user || '?').trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  const initials = escapeHtml((words.length > 1 ? words[0][0] + words[1][0] : name.slice(0, 2)) || '?');
+  const src = safeAvatarUrl(player.avatar);
+  const image = src ? `<img src="${escapeHtml(src)}" alt="" loading="lazy" onerror="this.remove()">` : '';
+  return `<span class="player-avatar ${team}"><span class="player-avatar-fallback">${initials}</span>${image}</span>`;
 }
 
 function toast(msg, err) {
@@ -607,7 +632,7 @@ async function refreshState() {
     document.getElementById('plCount').textContent = (j.players || []).length;
     document.getElementById('plList').innerHTML = (j.players || [])
       .sort((a, b) => b.dmg - a.dmg).slice(0, 60)
-      .map((p) => `<div>${p.team === 'red' ? '🔴' : '🔵'} ${p.sim ? '[SIM] ' : ''}<b>${escapeHtml(p.name)}</b> — šteta: <b>${p.dmg}</b>, nivo: ${p.level}, oružje: T${p.tier}, lajkovi: ${p.likes}, 💠${p.diamonds}</div>`)
+      .map((p) => `<div class="player-line">${playerAvatarHtml(p)}<span>${p.team === 'red' ? '🔴' : '🔵'} ${p.sim ? '[SIM] ' : ''}<b>${escapeHtml(p.name)}</b> — šteta: <b>${p.dmg}</b>, nivo: ${p.level}, oružje: T${p.tier}, lajkovi: ${p.likes}, 💠${p.diamonds}</span></div>`)
       .join('') || 'Nema igrača još.';
   } catch (e) { /* silent */ }
 }

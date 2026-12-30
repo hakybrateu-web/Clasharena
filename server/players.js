@@ -39,7 +39,7 @@ export function matchTeamKeyword(comment, keywords) {
 }
 
 export class Player {
-  constructor({ userId, uniqueId, nickname, team, sim = false, secUid = '' }) {
+  constructor({ userId, uniqueId, nickname, team, sim = false, secUid = '', avatarUrl = null, avatarFile = null }) {
     this.id = NEXT_ID++;              // short numeric id used in snapshots
     this.userId = String(userId);     // stable TikTok user id (dedupe key)
     this.uniqueId = uniqueId;
@@ -48,9 +48,14 @@ export class Player {
     this.team = team;                 // 'red' | 'blue'
     this.sim = sim;                   // true => created by the simulator
 
-    // TikTok profile picture
-    this.avatarUrl = null;            // original CDN url
-    this.avatarFile = null;           // cached local file name (served by /avatars/)
+    // TikTok profile picture.  avatarUrl is the retained connector URL;
+    // avatarFile is the same-origin resized cache entry sent to browsers.
+    this.avatarUrl = avatarUrl || null;
+    this.avatarFile = avatarFile || null;
+    this.avatarCachedUrl = this.avatarFile && avatarUrl ? avatarUrl : null;
+    this.avatarPendingUrl = null;
+    this.avatarRetryTimer = null;
+    this.avatarRetryCount = 0;
 
     // progression (persists across matches within a session)
     this.damageTotal = 0;             // cumulative damage dealt (all matches)

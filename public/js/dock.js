@@ -16,6 +16,66 @@ function element(tag, className, text = '') {
   return node;
 }
 
+// Only the server's cached image paths and explicit local/sim data images are
+// accepted here.  In particular, a browser cannot be made to proxy an
+// arbitrary remote URL through this UI.
+function safeAvatarUrl(value) {
+  if (typeof value !== 'string') return '';
+  if (/^\/avatars\/[a-zA-Z0-9_.-]+$/.test(value)) return value;
+  if (/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/=]+$/i.test(value)) return value;
+  return '';
+}
+
+function initialsOf(name) {
+  const words = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : String(name || '?').trim().slice(0, 2)) || '?';
+}
+
+function makeAvatar(className) {
+  const wrap = element('span', className);
+  const image = element('img', 'avatar-img');
+  image.alt = '';
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  image.referrerPolicy = 'no-referrer';
+  const fallback = element('span', 'avatar-fallback', '?');
+  wrap.append(image, fallback);
+  return { wrap, image, fallback };
+}
+
+function setAvatar(avatar, src, name, team) {
+  const safe = safeAvatarUrl(src);
+  avatar.wrap.className = avatar.wrap.className.replace(/\b(red|blue)\b/g, '').trim() + ` ${team === 'blue' ? 'blue' : 'red'}`;
+  avatar.fallback.textContent = initialsOf(name);
+  const current = avatar.image.getAttribute('src') || '';
+  if (!safe) {
+    avatar.image.removeAttribute('src');
+    avatar.image.style.display = 'none';
+    avatar.fallback.style.display = '';
+    return;
+  }
+  avatar.image.onload = () => {
+    if ((avatar.image.getAttribute('src') || '') !== safe) return;
+    avatar.image.style.display = '';
+    avatar.fallback.style.display = 'none';
+  };
+  avatar.image.onerror = () => {
+    if ((avatar.image.getAttribute('src') || '') !== safe) return;
+    avatar.image.style.display = 'none';
+    avatar.fallback.style.display = '';
+  };
+  if (current !== safe) {
+    avatar.image.style.display = 'none';
+    avatar.fallback.style.display = '';
+    avatar.image.src = safe;
+  } else if (avatar.image.complete && avatar.image.naturalWidth > 0) {
+    avatar.image.style.display = '';
+    avatar.fallback.style.display = 'none';
+  } else {
+    avatar.fallback.style.display = '';
+  }
+}
+
 export class Dock {
   constructor(cfg) {
     this.lbRows = document.getElementById('lbRows');
@@ -23,11 +83,18 @@ export class Dock {
     this.feedNode = document.getElementById('liveFeed');
     this.viewer = { state: 'idle' };
     this.feedUntil = 0;
+    if (this.feedNode) {
+      const avatar = makeAvatar('feed-avatar');
+      this.feedAvatar = avatar;
+      this.feedText = element('span', 'feed-text');
+      this.feedNode.replaceChildren(avatar.wrap, this.feedText);
+      avatar.wrap.style.display = 'none';
+    }
     this._buildLeaderboard();
     this.rebuildLegend(cfg);
     this.updateViewers(this.viewer);
     window.svvDock = this;
-    window.svvLiveFeed = (text) => this.feed(text);
+    window.svvLiveFeed = (text, avatar, team) => this.feed(text, avatar, team);
   }
 
   _buildLeaderboard() {
@@ -37,12 +104,12 @@ export class Dock {
     for (let i = 0; i < 5; i++) {
       const row = element('div', 'row');
       const rank = element('span', 'rank', `${i + 1}.`);
-      const dot = element('span', 'dot red');
+      const avatar = makeAvatar('avatar red');
       const name = element('span', 'nm', '—');
       const value = element('span', 'val', '');
-      row.append(rank, dot, name, value);
+      row.append(rank, avatar.wrap, name, value);
       this.lbRows.append(row);
-      this.leaderRows.push({ row, dot, name, value });
+      this.leaderRows.push({ row, dot: avatar.wrap, avatar, name, value });
     }
   }
 
@@ -51,12 +118,14 @@ export class Dock {
     for (let i = 0; i < this.leaderRows.length; i++) {
       const view = this.leaderRows[i];
       const data = Array.isArray(rows) ? rows[i] : null;
+      const team = data?.team === 'blue' ? 'blue' : 'red';
       view.row.style.display = '';
       view.dot.style.display = data ? '' : 'none';
-      view.dot.className = `dot ${data?.team === 'blue' ? 'blue' : 'red'}`;
+      view.dot.className = `avatar ${team}`;
+      setAvatar(view.avatar, data?.avatar, data?.name || '?', team);
       view.name.textContent = data ? String(data.name || '?').slice(0, 18) : '—';
       view.value.textContent = data ? fmtK(data.dmg) : '';
-      view.row.title = data ? `${data.name || '?'} · ${data.team === 'blue' ? 'VUČIĆ' : 'SAIČIĆ'}` : '';
+      view.row.title = data ? `${data.name || '?'} · ${team === 'blue' ? 'VUČIĆ' : 'SAIČIĆ'}` : '';
     }
   }
 
@@ -88,7 +157,7 @@ export class Dock {
   }
 
   _renderViewerStatus() {
-    if (!this.feedNode) return;
+    if (!this.feedNode || !this.feedText) return;
     const tt = this.viewer || {};
     const parts = [];
     if (tt.sim) parts.push('🤖 SIM');
@@ -100,14 +169,21 @@ export class Dock {
     else parts.push('○ TIKTOK NIJE SPOJEN');
     if (tt.viewerCount != null) parts.push(`👀 ${tt.viewerCount}`);
     if (tt.roomLikes) parts.push(`❤ ${tt.roomLikes}`);
-    this.feedNode.textContent = parts.join('  ·  ');
-    this.feedNode.title = this.feedNode.textContent;
+    if (this.feedAvatar) this.feedAvatar.wrap.style.display = 'none';
+    this.feedText.textContent = parts.join('  ·  ');
+    this.feedNode.title = this.feedText.textContent;
   }
 
-  feed(text) {
-    if (!this.feedNode || !text) return;
-    this.feedNode.textContent = String(text).slice(0, 100);
-    this.feedNode.title = this.feedNode.textContent;
+  feed(text, avatar = null, team = 'red') {
+    if (!this.feedNode || !text || !this.feedText) return;
+    this.feedText.textContent = String(text).slice(0, 100);
+    this.feedNode.title = this.feedText.textContent;
+    if (avatar && this.feedAvatar) {
+      this.feedAvatar.wrap.style.display = '';
+      setAvatar(this.feedAvatar, avatar, text, team);
+    } else if (this.feedAvatar) {
+      this.feedAvatar.wrap.style.display = 'none';
+    }
     this.feedUntil = Date.now() + 4500;
     clearTimeout(this._feedTimer);
     this._feedTimer = setTimeout(() => {

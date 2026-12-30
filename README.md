@@ -28,7 +28,7 @@ FPS, touch behavior, and speaker output still require on-device validation.
 |---|---|
 | Real TikTok LIVE connection (username based) | Implemented with `tiktok-live-connector` v2.6 on the backend; real LIVE verification is required on the operator host |
 | Automatic viewer joining | Implemented for MEMBER/CHAT plus like/gift/follow/share fallback events |
-| Real profile pictures, cached server-side | Implemented with `/avatars/` cache and a visible fallback if a CDN image fails |
+| Real profile pictures, cached server-side | Implemented with validated TikTok CDN downloads, bounded async caching to 128×128 WebP, `/avatars/` same-origin serving, shared browser textures, and circular team-framed fallbacks |
 | Balanced alternating team assignment | ✅ fewer-players rule + alternating tie-break |
 | Duplicate viewer prevention | ✅ TikTok userId dedupe, rejoin keeps progression |
 | Team switch by comment (`SAICIC` / `VUČIĆ`) | ✅ diacritics/case tolerant, cooldown, strict matching |
@@ -184,8 +184,11 @@ docs/                      TESTING.md, DEPLOYMENT.md, TROUBLESHOOTING.md
 4. The browser receives only sanitized game events over Socket.IO
    (`init`, 10 Hz snapshots, batched game events) — TikTok internals and
    secrets never reach the client.
-5. Profile pictures are downloaded once by the backend and served from
-   `/avatars/<userId>.<ext>` with long cache headers when the CDN allows it.
+5. Profile pictures are validated and downloaded asynchronously by the
+   backend, resized to 128×128 WebP, and served from content-hashed
+   `/avatars/` paths. The same cached identity is reused in arena rendering,
+   leaderboard, player information and LIVE/KO/gift notifications; failed or
+   slow images retain a circular team/initials fallback.
 
 The connector can use an optional Euler Stream signing API key. Review the
 service's current terms and pricing; if a key is required, set `API_KEY=` in
@@ -196,7 +199,7 @@ service's current terms and pricing; if a key is required, set `API_KEY=` in
 ## Testing
 
 ```bash
-npm test          # unit + engine + e2e (48 tests)
+npm test          # unit + engine + e2e + avatar regressions (58 tests)
 npm run stress    # 150+ viewer load test of the simulation
 ```
 

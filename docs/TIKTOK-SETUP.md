@@ -16,6 +16,22 @@ konekcije 2026-12-30 prekineo se tokom TLS handshake-a (`ECONNRESET` klase
 greške) pri dobijanju Room ID-a. To nije dokaz da je TikTok LIVE konekcija
 radna; za stvarnu proveru pokreni server na hostu sa nesmetanim izlazom.
 
+## Profilne slike gledalaca
+
+Server preuzima samo HTTPS slike sa proverenih TikTok/ByteDance CDN domena.
+Ne postoji proizvoljni server-side URL proxy: browser ne šalje arbitrarni URL
+serveru, a originalni CDN link se ne preuzima drugi put u Phaser-u. Slika se
+asinkrono smanjuje na **128×128 WebP**, čuva u `data/avatars/` i servira preko
+isti-origin `/avatars/` putanje. Isti URL se deli u browseru, a istovremeno
+server-side preuzimanje je ograničeno na četiri; neuspeli/spori linkovi koriste initials i
+timski okvir dok se pokušaj ponavlja.
+
+Za stvarnu proveru na operatorovom hostu otvori igru na telefonu i proveri da
+svaki različiti LIVE gledalac ima sopstveno ime i stvarnu fotografiju u areni,
+leaderboardu, informacijama igrača, KO i gift obaveštenjima. Proveri i promenu
+tima, respawn, reconnect i fallback za neispravnu ili isteklu sliku. Mocked CDN
+testovi i SIM igrači ne dokazuju tu stvarnu TikTok proveru.
+
 ---
 
 ## Opcija 1 — Render.com (proveri aktuelne uslove i cenu)

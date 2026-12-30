@@ -18,7 +18,7 @@ import {
 } from './players.js';
 import { combatTick, placeInSpawn } from './combat.js';
 import { MatchMachine } from './match.js';
-import { cacheAvatar, simAvatarDataUrl } from './avatars.js';
+import { cacheAvatar, clientAvatarUrl, isTrustedAvatarUrl, simAvatarDataUrl } from './avatars.js';
 import { loadState, saveState } from './store.js';
 
 const MAX_QUEUE = 1200;
@@ -215,7 +215,7 @@ export class GameServer extends EventEmitter {
     return {
       t: 'pjoin', id: p.id, name: p.nickname, user: p.uniqueId, team: p.team,
       sim: p.sim, lvl: p.level, dmg: Math.round(p.damageTotal),
-      r: Math.round(p.sizeForLevel(this.cfg)), avatar: p.avatarFile || p.avatarUrl || null,
+      r: Math.round(p.sizeForLevel(this.cfg)), avatar: clientAvatarUrl(p),
       x: Math.round(p.x), y: Math.round(p.y),
     };
   }
@@ -362,6 +362,23 @@ export class GameServer extends EventEmitter {
   ensurePlayer(ev) {
     const user = ev.user || {};
     let p = this.findPlayer(user);
+    if (p) {
+      // Connector events can arrive in any order.  Enrich an existing player
+      // from chat/like/gift payloads instead of waiting for another MEMBER.
+      if (user.nickname) p.nickname = user.nickname;
+      const handle = user.uniqueId || user.displayId || user.unique_id || user.display_id || '';
+      if (handle && (!p.uniqueId || p.uniqueId === p.userId)) p.uniqueId = handle;
+      if (user.avatarUrl && user.avatarUrl !== p.avatarUrl) {
+        p.avatarUrl = user.avatarUrl;
+        p.avatarRetryCount = 0;
+        if (p.avatarRetryTimer) {
+          clearTimeout(p.avatarRetryTimer);
+          p.avatarRetryTimer = null;
+        }
+      }
+      this.registerPlayerAliases(p, user);
+      this.maybeCacheAvatar(p, ev);
+    }
     if (p && !p.active && (!ev.sim || p.sim)) {
       this.activatePlayer(p);
       if (p.sim || ev.sim) this.pipeline.simReactivatedPlayers++;
@@ -408,6 +425,14 @@ export class GameServer extends EventEmitter {
       if (newHandle && (!p.uniqueId || p.uniqueId === p.userId || p.uniqueId === numericId)) {
         p.uniqueId = newHandle;
       }
+      if (user.avatarUrl && user.avatarUrl !== p.avatarUrl) {
+        p.avatarUrl = user.avatarUrl;
+        p.avatarRetryCount = 0;
+        if (p.avatarRetryTimer) {
+          clearTimeout(p.avatarRetryTimer);
+          p.avatarRetryTimer = null;
+        }
+      }
       this.registerPlayerAliases(p, user);
       if (wasOffline && (!ev.sim || p.sim)) {
         this.activatePlayer(p);
@@ -446,6 +471,7 @@ export class GameServer extends EventEmitter {
       team,
       sim: !!ev.sim,
       secUid: user.secUid || user.sec_uid || '',
+      avatarUrl: user.avatarUrl || null,
     });
     p.maxHp = this.cfg.combat.baseHp + (p.level - 1) * this.cfg.combat.hpPerLevel;
     p.hp = p.maxHp;
@@ -467,30 +493,74 @@ export class GameServer extends EventEmitter {
     this._noteJoin(p, ev, 'created');
     this.pushEvent(this._playerJoinEvent(p));
     if (p.damageTotal > 0) {
-      this.pushAnnouncement(`${p.nickname} SE VRACA! ŠTETA: ${fmtK(p.damageTotal)}`, 'join');
+      this.pushAnnouncement(`${p.nickname} SE VRACA! ŠTETA: ${fmtK(p.damageTotal)}`, 'join', clientAvatarUrl(p), team);
     } else {
-      this.pushAnnouncement(`${p.nickname} SE PRIDRUZUJE TIMU ${this.teamName(team)}!`, 'join');
+      this.pushAnnouncement(`${p.nickname} SE PRIDRUZUJE TIMU ${this.teamName(team)}!`, 'join', clientAvatarUrl(p), team);
     }
     if (!p.sim) this._broadcastJoin();
   }
 
   maybeCacheAvatar(p, ev) {
-    const url = ev?.user?.avatarUrl || p.avatarUrl;
-    // Data URLs are simulator/local assets; keep them client-side instead of
-    // writing SVG bytes under a misleading image extension.
-    if (!url || p.avatarFile || url.startsWith('data:')) return;
-    if (p.avatarPending) return;
-    p.avatarPending = true;
+    const incoming = ev?.user?.avatarUrl;
+    if (incoming && incoming !== p.avatarUrl) {
+      p.avatarUrl = incoming;
+      p.avatarRetryCount = 0;
+      if (p.avatarRetryTimer) {
+        clearTimeout(p.avatarRetryTimer);
+        p.avatarRetryTimer = null;
+      }
+    }
+    const url = incoming || p.avatarUrl;
+    // Data URLs are simulator/local assets; never write SVG bytes under an
+    // image extension or download them a second time in the browser.
+    if (!url || typeof url !== 'string' || url.startsWith('data:')) return;
+    if (!isTrustedAvatarUrl(url)) {
+      if (p.avatarPendingUrl === url) p.avatarPendingUrl = null;
+      return;
+    }
+    // Keep the previous cached photo visible while a replacement downloads;
+    // a new URL is not considered cached until this exact source succeeds.
+    if (p.avatarFile && p.avatarCachedUrl === url) return;
+    if (p.avatarPendingUrl === url) return;
+    p.avatarPendingUrl = url;
     cacheAvatar(p.userId, url)
       .then((file) => {
-        p.avatarPending = false;
+        if (p.avatarPendingUrl === url) p.avatarPendingUrl = null;
+        if (this._shuttingDown || this.players.get(p.userId) !== p) return;
+        // A newer connector event may have supplied a different photo while
+        // this request was in flight.  Never let the older response win.
+        if (p.avatarUrl !== url) return;
         if (file) {
           p.avatarFile = file;
-          p.avatarUrl = url;
-          this.pushEvent({ t: 'pavatar', id: p.id, avatar: file });
+          p.avatarCachedUrl = url;
+          p.avatarRetryCount = 0;
+          if (p.avatarRetryTimer) {
+            clearTimeout(p.avatarRetryTimer);
+            p.avatarRetryTimer = null;
+          }
+          this._dirty = true;
+          this.pushEvent({ ...this._playerJoinEvent(p), t: 'pavatar' });
+          this.broadcastLeaderboard();
+          this.flushEvents();
+        } else {
+          this.scheduleAvatarRetry(p, url);
         }
       })
-      .catch(() => { p.avatarPending = false; });
+      .catch(() => {
+        if (p.avatarPendingUrl === url) p.avatarPendingUrl = null;
+        if (!this._shuttingDown && this.players.get(p.userId) === p && p.avatarUrl === url) this.scheduleAvatarRetry(p, url);
+      });
+  }
+
+  scheduleAvatarRetry(p, url) {
+    if (p.avatarRetryTimer || p.avatarRetryCount >= 3 || p.avatarUrl !== url) return;
+    const delay = Math.min(30000, 2000 * (2 ** p.avatarRetryCount));
+    p.avatarRetryCount++;
+    p.avatarRetryTimer = setTimeout(() => {
+      p.avatarRetryTimer = null;
+      if (!this._shuttingDown && p.avatarUrl === url) this.maybeCacheAvatar(p, { user: { avatarUrl: url } });
+    }, delay);
+    p.avatarRetryTimer.unref?.();
   }
 
   activatePlayer(p) {
@@ -522,8 +592,11 @@ export class GameServer extends EventEmitter {
     p.team = target;
     placeInSpawn(this, p);
     this._dirty = true;
-    this.pushEvent({ t: 'switch', id: p.id, team: target, from, name: p.nickname });
-    this.pushAnnouncement(`${p.nickname} JE PRESAO U TIM ${this.teamName(target)}!`, target);
+    this.pushEvent({
+      t: 'switch', id: p.id, team: target, from, name: p.nickname,
+      avatar: clientAvatarUrl(p),
+    });
+    this.pushAnnouncement(`${p.nickname} JE PRESAO U TIM ${this.teamName(target)}!`, target, clientAvatarUrl(p), target);
   }
 
   handleSocial(ev, action, kind) {
@@ -631,12 +704,17 @@ export class GameServer extends EventEmitter {
       gift: name,
       dia: diamondsTotal,
       sim: !!sim,
+      avatar: clientAvatarUrl(p),
+      user: p.uniqueId,
     });
-    this.pushAnnouncement(`${p.nickname} JE POSLAO ${String(name).toUpperCase()}! (+${diamondsTotal} DIAMONDS)`, 'gift');
+    this.pushAnnouncement(
+      `${p.nickname} JE POSLAO ${String(name).toUpperCase()}! (+${diamondsTotal} DIAMONDS)`,
+      'gift', clientAvatarUrl(p), p.team,
+    );
 
     if (upgraded) {
       const w = this.weaponFor(p);
-      this.pushAnnouncement(`${p.nickname} DOBIJA ORUZJE: ${w.name}!`, p.team);
+      this.pushAnnouncement(`${p.nickname} DOBIJA ORUZJE: ${w.name}!`, p.team, clientAvatarUrl(p), p.team);
       this.pushEvent({ t: 'upgfx', id: p.id, kind: 'gift' });
     }
 
@@ -668,9 +746,12 @@ export class GameServer extends EventEmitter {
     const srcName = source ? source.nickname : this.teamName(team);
     this.pushEvent({
       t: 'sp', k: type, team, user: srcName, sim: source ? source.sim : false,
-      x: 0, y: 0, dur: def.durationMs, color: def.color,
+      id: source?.id || null, avatar: clientAvatarUrl(source), x: 0, y: 0, dur: def.durationMs, color: def.color,
     });
-    this.pushAnnouncement(`${srcName} IZBACUJE ${def.name}!`, team === 'red' ? 'red' : 'blue');
+    this.pushAnnouncement(
+      `${srcName} IZBACUJE ${def.name}!`, team === 'red' ? 'red' : 'blue',
+      clientAvatarUrl(source), team,
+    );
 
     const centroid = (list, fbTeam) => {
       if (list.length === 0) {
@@ -811,6 +892,8 @@ export class GameServer extends EventEmitter {
     const p = this.players.get(userId) || this.findPlayer({ userId });
     if (!p) return;
     this.players.delete(p.userId);
+    if (p.avatarRetryTimer) clearTimeout(p.avatarRetryTimer);
+    p.avatarRetryTimer = null;
     for (const [key, canonical] of this.playerKeys) if (canonical === p.userId) this.playerKeys.delete(key);
     this.byId.delete(p.id);
     this.cancelSpecialTimers(p.id);
@@ -877,7 +960,10 @@ export class GameServer extends EventEmitter {
     const top = this.topPlayers(5);
     this.pushEvent({
       t: 'lb',
-      rows: top.map((p, i) => ({ i, id: p.id, name: p.nickname, team: p.team, dmg: Math.round(p.damageTotal), sim: p.sim })),
+      rows: top.map((p, i) => ({
+        i, id: p.id, name: p.nickname, user: p.uniqueId, team: p.team,
+        dmg: Math.round(p.damageTotal), sim: p.sim, avatar: clientAvatarUrl(p),
+      })),
     });
   }
 
@@ -925,8 +1011,8 @@ export class GameServer extends EventEmitter {
     this.pushEvent({ t: 'dmg', id: victimId, n });
   }
 
-  pushAnnouncement(text, kind = 'match') {
-    this.pushEvent({ t: 'ann', text: String(text).slice(0, 90), kind });
+  pushAnnouncement(text, kind = 'match', avatar = null, team = null) {
+    this.pushEvent({ t: 'ann', text: String(text).slice(0, 90), kind, avatar, team });
   }
 
   flushEvents() {
@@ -953,6 +1039,15 @@ export class GameServer extends EventEmitter {
         Math.round(p.sizeForLevel(this.cfg)),
         p.weaponTier,
         flags,
+        // Identity is additive to the compact movement row.  It lets a
+        // reconnecting/HTTP-fallback client recover the same photo and name
+        // without waiting for a missed pjoin event.
+        clientAvatarUrl(p),
+        p.nickname,
+        p.uniqueId,
+        p.team,
+        p.sim ? 1 : 0,
+        p.level,
       ]);
     }
     const snap = {
@@ -1046,6 +1141,7 @@ export class GameServer extends EventEmitter {
     for (const [userId, p] of this.players) {
       players[userId] = {
         uniqueId: p.uniqueId, secUid: p.secUid || '', nickname: p.nickname, team: p.team,
+        avatarUrl: p.avatarUrl || null, avatarFile: p.avatarFile || null,
         damageTotal: Math.round(p.damageTotal), kills: p.kills, deaths: p.deaths || 0, level: p.level,
         likeTier: p.likeTier, giftTier: p.giftTier, likes: p.likes,
         likesSeenUpgrades: p.likesSeenUpgrades, diamonds: p.diamonds, sim: p.sim,
@@ -1069,7 +1165,10 @@ export class GameServer extends EventEmitter {
       team: rec.team === 'blue' ? 'blue' : 'red',
       sim: !!rec.sim,
       secUid: rec.secUid || '',
+      avatarUrl: rec.avatarUrl || null,
+      avatarFile: rec.avatarFile || null,
     });
+    p.avatarCachedUrl = p.avatarFile && p.avatarUrl ? p.avatarUrl : null;
     p.restored = true;
     p.active = false;
     p.damageTotal = Number(rec.damageTotal) || 0;
@@ -1092,6 +1191,10 @@ export class GameServer extends EventEmitter {
 
   destroy() {
     this._shuttingDown = true;
+    for (const p of this.players.values()) {
+      if (p.avatarRetryTimer) clearTimeout(p.avatarRetryTimer);
+      p.avatarRetryTimer = null;
+    }
     this.cancelSpecialTimers();
     clearInterval(this._timer);
     clearInterval(this._saveTimer);

@@ -569,15 +569,23 @@ export class TikTokManager extends EventEmitter {
     if (existingKey) {
       const existing = this._seen.get(existingKey);
       const newKeys = keys.filter((k) => !this._seen.has(k));
-      for (const k of keys) this._seen.set(k, existing);
+      // A later CHAT/LIKE/GIFT can be the first payload to contain the
+      // profile picture.  Merge it even when all identifiers are unchanged;
+      // otherwise the avatar would be stranded in the connector cache.
+      const merged = { ...existing };
+      for (const field of ['userId', 'uniqueId', 'secUid', 'nickname', 'avatarUrl']) {
+        if (user[field]) merged[field] = user[field];
+      }
+      const enriched = newKeys.length > 0
+        || merged.avatarUrl !== existing.avatarUrl
+        || merged.nickname !== existing.nickname
+        || merged.uniqueId !== existing.uniqueId
+        || merged.secUid !== existing.secUid;
+      for (const k of keys) this._seen.set(k, merged);
       this.stats.duplicatesIgnored++;
-      if (newKeys.length) {
+      if (enriched) {
         // Preserve both identity forms in one alias-only join notification.
         // GameServer registers the aliases but does not emit another pjoin.
-        const merged = { ...existing };
-        for (const field of ['userId', 'uniqueId', 'secUid', 'nickname', 'avatarUrl']) {
-          if (user[field]) merged[field] = user[field];
-        }
         this._emitGameEvent({ kind: 'join', ts: Date.now(), sim: false, user: merged, aliasOnly: true, ...extra });
       }
       return;

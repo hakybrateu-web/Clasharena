@@ -66,6 +66,7 @@ class BattleScene extends Phaser.Scene {
     this.views = new Map();   // id -> view
     this.freeViews = [];
     this.avatars = new Map(); // url -> texture source key
+    this.avatarPending = new Map(); // url -> shared in-flight request
     this.avatarQueue = [];
     this.avatarLoading = 0;
     this.avatarKeys = 0;
@@ -326,6 +327,9 @@ class BattleScene extends Phaser.Scene {
     view.nameDirty = true;
     view.scaleDirty = true;
     view.avatarWanted = null;
+    view.avatarUrl = p.avatar || null;
+    view.avatarFailedUrl = null;
+    view.avatarRetryAt = 0;
 
     // Register first and always have a correctly sized fallback. A data URL
     // can finish asynchronously after the first Phaser update; without this,
@@ -357,37 +361,86 @@ class BattleScene extends Phaser.Scene {
     }
     if (p.tier != null) view.tier = p.tier;
     if (p.hp != null) view.hpTarget = p.hp;
-    if (p.avatar && p.avatar !== view.avatarWanted) this.queueAvatar(view, p.avatar);
+    if (p.avatar) {
+      view.avatarUrl = p.avatar;
+      const retryDue = view.avatarFailedUrl === p.avatar && view.avatarRetryAt <= Date.now();
+      if (p.avatar !== view.avatarWanted || retryDue) this.queueAvatar(view, p.avatar);
+    }
     view.nameDirty = true;
   }
 
   setTeam(view, team) {
+    const fallback = !view.avatarKey || view.avatarKey.startsWith('fallback_');
     view.team = team;
     view.ring.setTexture('ring_' + team);
     view.glow.setTexture('glow_' + team);
-    if (!view.avatarKey || !this.textures.exists(view.avatarKey)) this.setFallbackAvatar(view);
+    // A fallback disc contains the team color as well as the initials; a
+    // real photo keeps its pixels and gets the new color from the ring.
+    if (fallback || !this.textures.exists(view.avatarKey)) this.setFallbackAvatar(view);
   }
 
   setFallbackAvatar(view) {
     const key = `fallback_${view.team}_${view.id}`;
+    const oldKey = view.avatarKey;
     if (!this.textures.exists(key)) buildAvatarDisc(this, key, null, 96, TEAM_COLOR[view.team], initialsOf(view.nickname));
     this.tweens.killTweensOf(view.disc);
     view.avatarKey = key;
     view.disc.setTexture(key);
+    if (oldKey && oldKey !== key && this.textures.exists(oldKey)) this.textures.remove(oldKey);
     const d = view.radius * 2;
     view.disc.setDisplaySize(d, d);
     view.scaleDirty = true;
   }
 
   queueAvatar(view, url) {
-    if (!url) return;
+    if (!url || typeof url !== 'string') return;
+    const active = this.avatarPending.get(url);
+    const pending = active?.viewIds.has(view.id)
+      || this.avatarQueue.some((item) => item.viewId === view.id && item.url === url);
+    const cachedKey = this.avatars.get(url);
+    if (view.avatarWanted === url && (pending || (cachedKey && this.textures.exists(cachedKey)))) return;
+    if (view.avatarFailedUrl === url && view.avatarRetryAt > Date.now()) return;
+    const previous = view.avatarWanted;
     view.avatarWanted = url;
-    if (this.avatars.has(url)) {
-      this.applyAvatar(view, this.avatars.get(url));
+    view.avatarUrl = url;
+    if (previous && previous !== url) this.releaseAvatarSource(previous);
+    if (cachedKey && this.textures.exists(cachedKey)) {
+      view.avatarFailedUrl = null;
+      this.applyAvatar(view, cachedKey);
+      return;
+    }
+    if (active) {
+      active.viewIds.add(view.id);
+      this.pumpAvatarQueue();
+      return;
+    }
+    // A slow CDN must never create an unbounded loader queue.  The next
+    // snapshot can retry after the bounded backoff instead of blocking play.
+    if (this.avatarQueue.length >= 256) {
+      view.avatarFailedUrl = url;
+      view.avatarRetryAt = Date.now() + 5000;
+      this.setFallbackAvatar(view);
       return;
     }
     this.avatarQueue.push({ viewId: view.id, url });
     this.pumpAvatarQueue();
+  }
+
+  releaseAvatarSource(url) {
+    const key = this.avatars.get(url);
+    if (!key) return;
+    const inUse = [...this.views.values()].some((view) => view.avatarWanted === url)
+      || this.avatarQueue.some((item) => item.url === url);
+    if (inUse) return;
+    this.avatars.delete(url);
+    if (this.textures.exists(key)) this.textures.remove(key);
+  }
+
+  releaseViewAvatarTexture(view, keepKey = null) {
+    const key = view.avatarKey;
+    view.disc.setTexture('discblank');
+    if (key && key !== keepKey && this.textures.exists(key)) this.textures.remove(key);
+    if (key !== keepKey) view.avatarKey = null;
   }
 
   pumpAvatarQueue() {
@@ -400,68 +453,115 @@ class BattleScene extends Phaser.Scene {
       return;
     }
     this.avatarLoading++;
+    const request = { url: item.url, viewIds: new Set([item.viewId]) };
+    // Coalesce all queued fighters that need this exact image into one load.
+    for (let i = this.avatarQueue.length - 1; i >= 0; i--) {
+      if (this.avatarQueue[i].url !== item.url) continue;
+      request.viewIds.add(this.avatarQueue[i].viewId);
+      this.avatarQueue.splice(i, 1);
+    }
+    this.avatarPending.set(item.url, request);
+    let settled = false;
+    let loadedKey = null;
 
     const finish = (srcKey) => {
-      this.avatarLoading--;
-      const v = this.views.get(item.viewId);
-      if (v && v.avatarWanted === item.url) {
-        if (srcKey) {
-          this.avatars.set(item.url, srcKey);
-          this.applyAvatar(v, srcKey);
-        } else {
+      if (settled) return;
+      settled = true;
+      this.avatarLoading = Math.max(0, this.avatarLoading - 1);
+      const resultKey = srcKey || null;
+      if (this.avatarPending.get(item.url) === request) this.avatarPending.delete(item.url);
+      let applied = false;
+      if (resultKey) {
+        const oldKey = this.avatars.get(item.url);
+        this.avatars.set(item.url, resultKey);
+        if (oldKey && oldKey !== resultKey && this.textures.exists(oldKey)) this.textures.remove(oldKey);
+        for (const viewId of request.viewIds) {
+          const v = this.views.get(viewId);
+          if (!v || v.avatarWanted !== item.url) continue;
+          v.avatarFailedUrl = null;
+          this.applyAvatar(v, resultKey);
+          applied = true;
+        }
+        if (!applied) this.releaseAvatarSource(item.url);
+      } else {
+        for (const viewId of request.viewIds) {
+          const v = this.views.get(viewId);
+          if (!v || v.avatarWanted !== item.url) continue;
+          v.avatarFailedUrl = item.url;
+          v.avatarRetryAt = Date.now() + 5000;
           this.setFallbackAvatar(v);
         }
+        // A timed-out/failed loader must not leave an unused GPU texture.
+        if (loadedKey && this.textures.exists(loadedKey)) this.textures.remove(loadedKey);
       }
       this.pumpAvatarQueue();
     };
 
     if (item.url.startsWith('data:')) {
       const key = 'avdata' + (++this.avatarKeys);
-      let settled = false;
-      const onAdd = (k) => {
-        if (k !== key || settled) return;
-        settled = true;
-        this.textures.off(Phaser.Textures.Events.ADD, onAdd);
-        finish(key);
-      };
-      this.textures.on(Phaser.Textures.Events.ADD, onAdd);
-      this.textures.addBase64(key, item.url);
-      this.time.delayedCall(2000, () => {
-        if (!settled) {
-          settled = true;
+      loadedKey = key;
+      let onAdd;
+      try {
+        onAdd = (k) => {
+          if (k !== key || settled) return;
+          this.textures.off(Phaser.Textures.Events.ADD, onAdd);
+          finish(key);
+        };
+        this.textures.on(Phaser.Textures.Events.ADD, onAdd);
+        this.textures.addBase64(key, item.url);
+      } catch {
+        if (onAdd) this.textures.off(Phaser.Textures.Events.ADD, onAdd);
+        finish(null);
+        return;
+      }
+      if (!settled) {
+        this.time.delayedCall(2000, () => {
+          if (settled) return;
           this.textures.off(Phaser.Textures.Events.ADD, onAdd);
           finish(this.textures.exists(key) ? key : null);
-        }
-      });
+        });
+      }
       return;
     }
 
     const key = 'avurl' + (++this.avatarKeys);
-    this.load.image(key, item.url);
-    let settled = false;
-    const onDone = (file) => {
-      if (file.key !== key || settled) return;
-      settled = true;
-      finish(this.textures.exists(key) ? key : null);
+    loadedKey = key;
+    let onDone;
+    const cleanup = () => {
+      this.load.off(Phaser.Loader.Events.FILE_COMPLETE, onDone);
+      this.load.off(Phaser.Loader.Events.FILE_LOAD_ERROR, onDone);
     };
-    this.load.once(Phaser.Loader.Events.FILE_COMPLETE, onDone);
-    this.load.once(Phaser.Loader.Events.FILE_LOAD_ERROR, onDone);
-    this.load.start();
-    this.time.delayedCall(10000, () => {
-      if (!settled) {
-        settled = true;
-        finish(null);
-      }
+    try {
+      onDone = (file) => {
+        if (file.key !== key || settled) return;
+        cleanup();
+        finish(this.textures.exists(key) ? key : null);
+      };
+      this.load.on(Phaser.Loader.Events.FILE_COMPLETE, onDone);
+      this.load.on(Phaser.Loader.Events.FILE_LOAD_ERROR, onDone);
+      this.load.image(key, item.url);
+      this.load.start();
+    } catch {
+      if (onDone) cleanup();
+      finish(null);
+      return;
+    }
+    this.time.delayedCall(8000, () => {
+      if (settled) return;
+      cleanup();
+      finish(null);
     });
   }
 
   applyAvatar(view, srcKey) {
     const size = view.radius >= 50 ? 120 : 96;
     const key = `av_${view.id}_${size}`;
+    const oldKey = view.avatarKey;
     this.tweens.killTweensOf(view.disc);
     buildAvatarDisc(this, key, srcKey, size, TEAM_COLOR[view.team], initialsOf(view.nickname));
     view.avatarKey = key;
     view.disc.setTexture(key);
+    if (oldKey && oldKey !== key && this.textures.exists(oldKey)) this.textures.remove(oldKey);
     // setTexture changes the frame but deliberately preserves scale in
     // Phaser. Set the display size for the new texture immediately so an
     // earlier blank-texture resize cannot leak into this avatar.
@@ -486,14 +586,22 @@ class BattleScene extends Phaser.Scene {
         break;
       }
       case 'pavatar': {
-        const view = this.views.get(ev.id);
-        if (view) this.queueAvatar(view, ev.avatar);
+        const view = this.views.get(ev.id) || this.ensureView({
+          id: ev.id, name: ev.name, user: ev.user, team: ev.team, sim: ev.sim,
+          lvl: ev.lvl, radius: ev.r, x: ev.x, y: ev.y, avatar: ev.avatar,
+        });
+        if (view && ev.avatar) this.queueAvatar(view, ev.avatar);
         break;
       }
       case 'pleave': {
         const view = this.views.get(ev.id);
         if (view) {
+          const avatarUrl = view.avatarWanted;
+          this.avatarQueue = this.avatarQueue.filter((item) => item.viewId !== ev.id);
+          this.avatarPending.get(avatarUrl)?.viewIds.delete(ev.id);
+          this.releaseViewAvatarTexture(view);
           this.views.delete(ev.id);
+          this.releaseAvatarSource(avatarUrl);
           this.tweens.add({
             targets: view.root, alpha: 0, scale: 0.4, duration: 260,
             onComplete: () => {
@@ -507,6 +615,7 @@ class BattleScene extends Phaser.Scene {
       case 'switch': {
         const view = this.views.get(ev.id);
         if (view) {
+          if (ev.avatar && ev.avatar !== view.avatarWanted) this.queueAvatar(view, ev.avatar);
           this.setTeam(view, ev.team);
           this.fx.upgradeGlow(view, ev.team);
           this.hud.announce(`${view.nickname} MENJANJA TIM!`, ev.team);
@@ -555,13 +664,14 @@ class BattleScene extends Phaser.Scene {
         if (view) {
           this.fx.explosion(ev.x, ev.y, view.radius, view.team, 1.2);
           this.shake(0.0035, 140);
-          // KO announcement with rate limit — the rest go to the side feed
+          const avatar = ev.avatar || view.avatarUrl || null;
+          // Keep the central KO announcement rate-limited, but always give
+          // the side notification the same circular profile image.
           if (Date.now() - (this._lastKillAnn || 0) > 4000) {
             this._lastKillAnn = Date.now();
             this.hud.announce(`💥 ${view.nickname} ELIMINISAO PROTIVNIKA!`, view.team);
-          } else {
-            this.hud.feedSpecial(`💥 KO: ${view.nickname.slice(0, 12)}`, view.team);
           }
+          this.hud.feedSpecial(`💥 KO: ${view.nickname.slice(0, 12)}`, view.team, avatar);
           SFX.kill();
         }
         break;
@@ -569,6 +679,7 @@ class BattleScene extends Phaser.Scene {
       case 'respawn': {
         const view = this.views.get(ev.id);
         if (view) {
+          if (ev.avatar && ev.avatar !== view.avatarWanted) this.queueAvatar(view, ev.avatar);
           view.tx = ev.x; view.ty = ev.y;
           view.x = ev.x; view.y = ev.y;
           this.fx.respawnFx(ev.x, ev.y, view.team);
@@ -586,20 +697,23 @@ class BattleScene extends Phaser.Scene {
       case 'heal': this.fx.heal(ev); SFX.upgrade(); break;
       case 'sp': {
         this.fx.specialStart(ev);
-        this.hud.feedSpecial(`⚡ ${ev.user}: ${spName(this.cfg, ev.k)}`, ev.team);
+        this.hud.feedSpecial(`⚡ ${ev.user}: ${spName(this.cfg, ev.k)}`, ev.team, ev.avatar || this.views.get(ev.id)?.avatarUrl || null);
         this.shake(0.007, 280);
         SFX.special();
         break;
       }
       case 'gift': {
-        this.hud.announce(`🎁 ${ev.name} POSLAO ${String(ev.gift).toUpperCase()}! (+${ev.dia}💠)${ev.sim ? ' [SIM]' : ''}`, 'gift');
+        const text = `🎁 ${ev.name} POSLAO ${String(ev.gift).toUpperCase()}! (+${ev.dia}💠)${ev.sim ? ' [SIM]' : ''}`;
+        this.hud.announce(text, 'gift');
         const view = this.views.get(ev.id);
+        this.hud.feedSpecial(text, ev.team, ev.avatar || view?.avatarUrl || null);
         if (view) this.fx.upgradeGlow(view, ev.team);
         SFX.gift();
         break;
       }
       case 'ann': {
         this.hud.announce(ev.text, ev.kind);
+        if (ev.avatar) this.hud.feedSpecial(ev.text, ev.team || (ev.kind === 'blue' ? 'blue' : 'red'), ev.avatar);
         // demo state also arrives via announcements (works over plain HTTP)
         if (/DEMO MOD POKRENUT/.test(ev.text || '')) window.dispatchEvent(new CustomEvent('svv-demo-state', { detail: true }));
         if (/DEMO MOD ZAUSTAVLJEN/.test(ev.text || '')) window.dispatchEvent(new CustomEvent('svv-demo-state', { detail: false }));
@@ -639,12 +753,20 @@ class BattleScene extends Phaser.Scene {
       case 'resetAll': {
         // A full admin reset also removes old fighters. Ordinary match
         // resets deliberately keep the roster and its avatar textures.
+        const oldAvatarUrls = [...this.avatars.keys()];
         for (const view of this.views.values()) {
+          this.avatarPending.get(view.avatarWanted)?.viewIds.delete(view.id);
+          this.releaseViewAvatarTexture(view);
           view.root.setVisible(false);
           if (!this.freeViews.includes(view)) this.freeViews.push(view);
         }
         this.views.clear();
         this.avatarQueue.length = 0;
+        for (const url of oldAvatarUrls) {
+          const key = this.avatars.get(url);
+          this.avatars.delete(url);
+          if (key && this.textures.exists(key)) this.textures.remove(key);
+        }
         this.snapshot = null;
         this.hud.hideResults();
         break;
@@ -727,12 +849,30 @@ class BattleScene extends Phaser.Scene {
         const id = row[0];
         seen.add(id);
         let view = this.views.get(id);
+        const inferredTeam = row[1] < this.cfg?.combat?.arenaWidth / 2 ? 'red' : 'blue';
         if (!view) {
           view = this.ensureView({
-            id, name: '?',
-            team: row[1] < this.cfg?.combat?.arenaWidth / 2 ? 'red' : 'blue',
-            x: row[1], y: row[2], radius: row[4],
+            id, name: row[8] || '?', user: row[9], sim: !!row[11], lvl: row[12],
+            team: row[10] || inferredTeam,
+            x: row[1], y: row[2], radius: row[4], avatar: row[7] || null,
           });
+        } else {
+          if (row[8] && row[8] !== view.nickname) {
+            view.nickname = row[8];
+            view.nameDirty = true;
+          }
+          if (row[10] && row[10] !== view.team) this.setTeam(view, row[10]);
+          if (row[12] && view.lvlTxt !== `L${row[12]}`) {
+            view.lvlTxt = `L${row[12]}`;
+            view.nameDirty = true;
+          }
+          if (row[7]) {
+            const retryDue = view.avatarFailedUrl === row[7] && view.avatarRetryAt <= Date.now();
+            if (row[7] !== view.avatarWanted || retryDue) {
+              view.avatarUrl = row[7];
+              this.queueAvatar(view, row[7]);
+            }
+          }
         }
         view.tx = row[1];
         view.ty = row[2];

@@ -280,9 +280,9 @@ export class Hud {
     });
   }
 
-  feedSpecial(text) {
+  feedSpecial(text, team = 'red', avatar = null) {
     // Live notifications render in the dedicated HTML strip above the dock.
-    window.svvLiveFeed?.(text);
+    window.svvLiveFeed?.(text, avatar, team);
   }
 
   big(text, sub, color = '#ffd23b', hold = 1400) {
